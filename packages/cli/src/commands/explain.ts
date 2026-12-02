@@ -66,6 +66,7 @@ export async function explainCommand(
       project_id: info.id,
       files:      normalisedPath,
       query:      normalisedPath,   // semantic search on path as fallback
+      boost_files: normalisedPath, // rank decisions that name the path first, where the store supports it
       limit:      '10',
       all:        'true',
     })
@@ -117,7 +118,7 @@ export async function explainCommand(
 
   console.log(chalk.bold(`  ${normalisedPath}`))
   if (relatedOnly) {
-    console.log(chalk.dim('  No decisions are linked to this path.'))
+    console.log(chalk.dim('  No decisions found for this path.'))
     console.log(chalk.dim(`  ${decisions.length} related by topic, not about this file:\n`))
   } else {
     console.log(chalk.dim(`  ${decisions.length} decision${decisions.length === 1 ? '' : 's'} found\n`))
@@ -186,7 +187,7 @@ export async function explainCommand(
   if (opts.copy) {
     const output = [
       relatedOnly
-        ? `# No decisions are linked to ${normalisedPath}. Related by topic, not about this file:`
+        ? `# No decisions found for ${normalisedPath}. Related by topic, not about this file:`
         : `# Why does ${normalisedPath} exist?`,
       ...lines,
     ].join('\n')

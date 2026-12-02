@@ -88,7 +88,13 @@ export async function injectCommand(opts: InjectOptions): Promise<void> {
       failPerception(spinner, res.status, { cloud: isCloudInstall(), perceptionUrl: percUrl })
     }
 
-    const data = await res.json() as { decisions: typeof decisions }
+    const data = await res.json() as { decisions?: typeof decisions | null }
+    if (data.decisions != null && !Array.isArray(data.decisions)) {
+      // A 200 with the wrong shape is a contract problem, not a connection
+      // one; say so instead of falling into the unreachable advice below.
+      spinner.fail(`Unexpected response from ${percUrl}/decisions: "decisions" is not a list.`)
+      process.exit(1)
+    }
     decisions  = (data.decisions ?? []).filter(isInjectable)
 
     // If files provided, boost file-overlapping decisions to top
