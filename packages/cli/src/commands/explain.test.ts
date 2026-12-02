@@ -108,10 +108,10 @@ describe('explain — nothing linked to the path', () => {
       row(REJECTED, { invalidated_at: '2026-11-15T12:00:00.000Z' }),
     ])
 
-    assert.match(out, /No decisions are linked to this path/)
+    assert.match(out, /No decisions found for this path/)
     assert.match(out, /1 related by topic/)
     assert.match(out, new RegExp(RETRIES))
-    assert.doesNotMatch(out, /decisions? found/)
+    assert.doesNotMatch(out, /\d+ decisions? found/)
     assert.doesNotMatch(out, new RegExp(REJECTED), 'a retired decision was offered as related context')
   })
 
