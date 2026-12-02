@@ -57,6 +57,15 @@ interface StoredDecision {
   source?:               string          // sensing | manual | promoted | ...
 }
 
+/**
+ * Whether a row has left the active set: rejected or superseded decisions
+ * carry invalidated_at. Quarantined rows are not retired; review is where a
+ * human releases them, so they stay listed.
+ */
+export function isRetired(d: { invalidated_at?: string | null }): boolean {
+  return !!d.invalidated_at
+}
+
 /** Mirrors Perception's demotion gate (packages/perception-self-hosted/src/scoring.ts DEMOTION). */
 const RARELY_USED_MIN_INJECTED = 5
 const RARELY_USED_MAX_RATIO    = 0.2
@@ -92,7 +101,10 @@ export async function reviewCommand(opts: ReviewOptions): Promise<void> {
     project_id: info.id,
     limit:      String(limit),
     ...(opts.session && opts.session !== 'last' && { session_id: opts.session }),
-    ...(opts.all     ? { all: 'true' }     : { recent: 'true' }),
+    // Always `recent`, never `all`. Both --all and the default want the
+    // active listing, which every store serves as `recent`; on some stores
+    // `all` also returns retired rows, which belong to --history only.
+    recent: 'true',
     ...(opts.history ? { history: 'true' } : {}),
   })
 
@@ -111,7 +123,9 @@ export async function reviewCommand(opts: ReviewOptions): Promise<void> {
       }
 
       const data = await res.json() as { decisions: StoredDecision[] }
-      decisions  = data.decisions ?? []
+      // Retired rows are shown by --history only. Drop them here as well,
+      // so the review list holds live decisions whatever the store returned.
+      decisions  = (data.decisions ?? []).filter(d => opts.history || !isRetired(d))
     }
 
     // Quarantined rows (write-time trust screening) are excluded from the
