@@ -198,7 +198,10 @@ describe('cloud install (thin client)', () => {
       PERCEPTION_API_URL: provisioned.perceptionUrl,
       PERCEPTION_API_KEY: provisioned.perceptionKey,
     })
-    assert.equal(sensing.args[0], join(fakeHome, '.robrain', 'mcp', 'sensing', 'dist', 'index.js'))
+    // Same launch as the repo .mcp.json entries init-project writes (Claude Code reads both).
+    assert.equal(sensing.args[0], '--import')
+    assert.match(sensing.args[1] ?? '', /^file:\/\/.*\/\.robrain\/mcp\/robrain-env\.mjs$/)
+    assert.equal(sensing.args[2], join(fakeHome, '.robrain', 'mcp', 'sensing', 'dist', 'index.js'))
     // No Control bundle in the OSS tree — must not be registered.
     assert.equal(claudeJson.mcpServers['robrain-control'], undefined)
 

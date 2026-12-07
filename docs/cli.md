@@ -376,7 +376,7 @@ All commands accept `--help` for full flag details. Repo-level `pnpm` scripts li
 | `npx robrain install --perception-url <url>` | Override Perception URL for self-hosted (default `http://localhost:3001`) |
 | `npx robrain install --repo-root <path>` | Dev override: symlink/copy sensing-mcp from the clone (replaces any package-copied bundle; or set `ROBRAIN_REPO`) |
 | `npx robrain install --skip-init-project` | Wire editors only — do not run **`init-project`** in the current directory after install |
-| `npx robrain init-project` | Warm-start memory from package.json, README, git log; recommends the Claude Code plugin in `.claude/settings.json` ; on cloud installs with VS Code, writes the repo's `.vscode/mcp.json` for GitHub Copilot — see [RoBrain in VS Code](vscode-copilot.md) (setup, files, complete removal) |
+| `npx robrain init-project` | Warm-start memory from package.json, README, git log; recommends the Claude Code plugin in `.claude/settings.json` ; on cloud installs with VS Code, writes RoBrain's servers to the repo's root `.mcp.json` (read by GitHub Copilot and Claude Code) — see [RoBrain in VS Code](vscode-copilot.md) (setup, files, complete removal) |
 | `npx robrain init-project --project-id <id>` | Override the auto-derived project ID (useful after `projects merge`) |
 | `npx robrain init-project --skip-claude-plugin` | Do not write the RoBrain plugin recommendation to `.claude/settings.json` |
 | `npx robrain init` | Alias for `init-project` |

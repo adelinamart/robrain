@@ -19,7 +19,7 @@ import {
   roBrainAckRuleMissesConflict,
   COPILOT_INSTRUCTIONS_PATH,
 } from '../lib/editor.js'
-import { checkVSCodeUserConfigs, checkVSCodeWorkspace, vscodeUserMcpPaths } from '../lib/vscode-workspace.js'
+import { checkVSCodeUserConfigs, checkVSCodeWorkspace, claudeCodeEndpointMismatches, vscodeUserMcpPaths } from '../lib/vscode-workspace.js'
 import { gatherProjectInfo } from '../lib/project.js'
 
 const ROBRAIN_MCP_DIR = join(homedir(), '.robrain', 'mcp')
@@ -151,9 +151,10 @@ export async function doctorCommand(): Promise<void> {
     })
   }
 
-  // 3a — VS Code + Copilot in this repo: servers under "servers", no envFile
-  // and no keys in the file, and not also registered user-level in any VS
-  // Code profile or in the root .mcp.json (duplicate tools).
+  // 3a — VS Code + Copilot in this repo: RoBrain in the root .mcp.json, no
+  // envFile and no keys there, and not also in .vscode/mcp.json or any VS
+  // Code profile's user-level mcp.json (duplicate tools). Claude Code reads the
+  // same .mcp.json: its user-level entries must launch the same way.
   const vscodeUserConfig = editors.find(e => e.editor === 'copilot')?.configPath ?? null
   if (vscodeUserConfig) {
     const userPaths = vscodeUserMcpPaths(vscodeUserConfig)
@@ -162,11 +163,20 @@ export async function doctorCommand(): Promise<void> {
     const vscodeCheck = checkVSCodeWorkspace(cwd(), userPaths)
     if (vscodeCheck) {
       checks.push({ label: 'VS Code (Copilot) wiring', ...vscodeCheck })
+      const mismatch = claudeCodeEndpointMismatches(join(homedir(), '.claude.json'), cwd())
+      if (mismatch.length > 0) {
+        checks.push({
+          level:  'warn',
+          label:  'Claude Code + .mcp.json',
+          detail: `${mismatch.join(', ')} in ~/.claude.json start differently from this repo's .mcp.json — Claude Code warns "defined in multiple scopes with different endpoints"`,
+          hint:   'Run: npx robrain install (aligns them)',
+        })
+      }
     } else if (isCloudInstall() && repoHasRoBrainBlock(cwd())) {
       checks.push({
         level:  'warn',
         label:  'VS Code (Copilot) wiring',
-        detail: 'this repo has no .vscode/mcp.json — Copilot here has no RoBrain tools',
+        detail: 'this repo has no RoBrain servers in .mcp.json — Copilot here has no RoBrain tools',
         hint:   'Run: npx robrain init-project in this directory',
       })
     }

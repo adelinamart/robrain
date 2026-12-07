@@ -5,10 +5,11 @@ import { execFileSync } from 'child_process'
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  approveRoBrainForClaudeCode,
   checkVSCodeUserConfigs,
   checkVSCodeWorkspace,
-  mergeRoBrainWorkspaceServers,
-  removeRoBrainFromRootMcpJson,
+  claudeCodeEndpointMismatches,
+  mergeRoBrainRootServers,
   removeRoBrainFromVSCodeUserConfig,
   removeRoBrainFromVSCodeUserConfigs,
   removeUnusedRoBrainEnvFile,
@@ -16,7 +17,7 @@ import {
   vscodeConfigHasRoBrain,
   vscodeUserMcpPaths,
   wireVSCodeWorkspace,
-  writeVSCodeWorkspaceMcp,
+  writeRootMcpJson,
   VSCODE_ENV_FILE_REF,
 } from './vscode-workspace.js'
 import { ENV_PRELOAD_SOURCE, ensureEnvPreload, envPreloadImportSpecifier } from './env-preload.js'
@@ -26,6 +27,7 @@ import {
   writeClaudeMd,
   writeCopilotInstructions,
   writeCursorRoBrainRule,
+  writeMcpConfig,
 } from './editor.js'
 
 function withTmp(fn: (dir: string) => void): void {
@@ -35,6 +37,7 @@ function withTmp(fn: (dir: string) => void): void {
 
 const readJson = (p: string) => JSON.parse(readFileSync(p, 'utf8')) as Record<string, any>
 const mcpPath = (dir: string) => join(dir, '.vscode', 'mcp.json')
+const rootPath = (dir: string) => join(dir, '.mcp.json')
 
 /** Server options with the preload inside the test's temp dir. */
 function serversIn(dir: string, extra: Partial<{ includeControl: boolean; projectId: string }> = {}) {
@@ -69,118 +72,121 @@ function writeLegacyEnvFileWiring(dir: string, extraServers: Record<string, unkn
     'ROBRAIN_MODE=cloud\nPERCEPTION_API_KEY=pk-secret\nPLANNING_API_KEY=pl-secret\n')
 }
 
-describe('.vscode/mcp.json', () => {
+describe('root .mcp.json', () => {
   it('writes stdio servers with only non-secret env, the preload, and no envFile', () => withTmp(dir => {
     const servers = serversIn(dir)
-    const result = writeVSCodeWorkspaceMcp(dir, servers)
+    const result = writeRootMcpJson(dir, servers)
     assert.equal(result.status, 'written')
 
-    const raw = readFileSync(mcpPath(dir), 'utf8')
+    const raw = readFileSync(rootPath(dir), 'utf8')
     assert.ok(!raw.includes('secret') && !raw.includes('API_KEY') && !raw.includes('envFile'), 'no keys, no envFile')
     const cfg = JSON.parse(raw) as Record<string, any>
-    assert.equal(cfg.mcpServers, undefined)
-    assert.deepEqual(cfg.servers['robrain-sensing'], {
+    assert.equal(cfg.servers, undefined)
+    assert.deepEqual(cfg.mcpServers['robrain-sensing'], {
       type:    'stdio',
       command: 'node',
       args:    ['--import', envPreloadImportSpecifier(servers.envPreloadPath), servers.sensingMcpPath],
       env:     { ROBRAIN_MODE: 'cloud', ROBRAIN_PROJECT_ID: 'contoso-demo' },
     })
-    assert.deepEqual(cfg.servers['robrain-control'].env, { ROBRAIN_MODE: 'cloud', ROBRAIN_PROJECT_ID: 'contoso-demo' })
-    assert.match(cfg.servers['robrain-control'].args[1], /^file:\/\//)
-    assert.ok(!raw.includes('${'), 'no VS Code variables (the Copilot harness cannot resolve every kind)')
+    assert.deepEqual(cfg.mcpServers['robrain-control'].env, { ROBRAIN_MODE: 'cloud', ROBRAIN_PROJECT_ID: 'contoso-demo' })
+    assert.match(cfg.mcpServers['robrain-control'].args[1], /^file:\/\//)
+    assert.ok(!raw.includes('${'), 'no editor variables')
   }))
 
   it('registers only robrain-sensing without Control, and drops a stale robrain-control', () => withTmp(dir => {
-    writeVSCodeWorkspaceMcp(dir, serversIn(dir))
-    writeVSCodeWorkspaceMcp(dir, serversIn(dir, { includeControl: false }))
-    assert.deepEqual(Object.keys(readJson(mcpPath(dir)).servers), ['robrain-sensing'])
+    writeRootMcpJson(dir, serversIn(dir))
+    writeRootMcpJson(dir, serversIn(dir, { includeControl: false }))
+    assert.deepEqual(Object.keys(readJson(rootPath(dir)).mcpServers), ['robrain-sensing'])
   }))
 
-  it('keeps other servers, inputs and unknown keys', () => withTmp(dir => {
-    mkdirSync(join(dir, '.vscode'))
-    writeFileSync(mcpPath(dir), JSON.stringify({
-      inputs:  [{ type: 'promptString', id: 'gh-token', password: true }],
-      servers: { github: { type: 'http', url: 'https://api.githubcopilot.com/mcp/' } },
-      sandbox: { enabled: true },
+  it('keeps other servers and unknown keys', () => withTmp(dir => {
+    writeFileSync(rootPath(dir), JSON.stringify({
+      mcpServers: { github: { type: 'http', url: 'https://api.githubcopilot.com/mcp/' } },
+      custom:     { keep: true },
     }))
-    writeVSCodeWorkspaceMcp(dir, serversIn(dir))
-    const cfg = readJson(mcpPath(dir))
-    assert.equal(cfg.inputs[0].id, 'gh-token')
-    assert.equal(cfg.servers.github.url, 'https://api.githubcopilot.com/mcp/')
-    assert.deepEqual(cfg.sandbox, { enabled: true })
-    assert.ok(cfg.servers['robrain-sensing'])
+    writeRootMcpJson(dir, serversIn(dir))
+    const cfg = readJson(rootPath(dir))
+    assert.equal(cfg.mcpServers.github.url, 'https://api.githubcopilot.com/mcp/')
+    assert.deepEqual(cfg.custom, { keep: true })
+    assert.ok(cfg.mcpServers['robrain-sensing'])
   }))
 
-  it('moves RoBrain entries out of "mcpServers" and keeps the user\'s own there', () => withTmp(dir => {
+  it('drops RoBrain entries under "servers" and keeps the user\'s own there', () => withTmp(dir => {
     const servers = serversIn(dir)
-    const merged = mergeRoBrainWorkspaceServers({
-      mcpServers: { 'robrain-sensing': { command: 'node', args: ['/old.js'] }, mine: { command: 'x' } },
+    const merged = mergeRoBrainRootServers({
+      servers: { 'robrain-sensing': { command: 'node', args: ['/old.js'] }, mine: { command: 'x' } },
     }, servers)
-    assert.deepEqual(Object.keys(merged.mcpServers as object), ['mine'])
-    assert.ok((merged.servers as Record<string, unknown>)['robrain-sensing'])
+    assert.deepEqual(Object.keys(merged.servers as object), ['mine'])
+    assert.ok((merged.mcpServers as Record<string, unknown>)['robrain-sensing'])
 
-    const onlyOurs = mergeRoBrainWorkspaceServers({ mcpServers: { 'robrain-control': {} } }, servers)
-    assert.equal(onlyOurs.mcpServers, undefined)
+    const onlyOurs = mergeRoBrainRootServers({ servers: { 'robrain-control': {} } }, servers)
+    assert.equal(onlyOurs.servers, undefined)
   }))
 
   it('refuses a file with comments and leaves it byte-for-byte untouched', () => withTmp(dir => {
-    mkdirSync(join(dir, '.vscode'))
-    const jsonc = '{\n  // my servers\n  "servers": {}\n}\n'
-    writeFileSync(mcpPath(dir), jsonc)
-    const result = writeVSCodeWorkspaceMcp(dir, serversIn(dir))
-    assert.equal(result.status, 'refused')
-    assert.equal(readFileSync(mcpPath(dir), 'utf8'), jsonc)
+    const jsonc = '{\n  // my servers\n  "mcpServers": {}\n}\n'
+    writeFileSync(rootPath(dir), jsonc)
+    assert.equal(writeRootMcpJson(dir, serversIn(dir)).status, 'refused')
+    assert.equal(readFileSync(rootPath(dir), 'utf8'), jsonc)
   }))
 
   it('is idempotent: a second run reports unchanged and does not rewrite', () => withTmp(dir => {
     const servers = serversIn(dir)
-    writeVSCodeWorkspaceMcp(dir, servers)
-    const first = readFileSync(mcpPath(dir), 'utf8')
-    assert.equal(writeVSCodeWorkspaceMcp(dir, servers).status, 'unchanged')
-    assert.equal(readFileSync(mcpPath(dir), 'utf8'), first)
+    writeRootMcpJson(dir, servers)
+    const first = readFileSync(rootPath(dir), 'utf8')
+    assert.equal(writeRootMcpJson(dir, servers).status, 'unchanged')
+    assert.equal(readFileSync(rootPath(dir), 'utf8'), first)
   }))
 
   it('updates the project id in place when init-project runs with a new one', () => withTmp(dir => {
-    writeVSCodeWorkspaceMcp(dir, serversIn(dir))
-    writeVSCodeWorkspaceMcp(dir, serversIn(dir, { projectId: 'other' }))
-    assert.equal(readJson(mcpPath(dir)).servers['robrain-sensing'].env.ROBRAIN_PROJECT_ID, 'other')
+    writeRootMcpJson(dir, serversIn(dir))
+    writeRootMcpJson(dir, serversIn(dir, { projectId: 'other' }))
+    assert.equal(readJson(rootPath(dir)).mcpServers['robrain-sensing'].env.ROBRAIN_PROJECT_ID, 'other')
+  }))
+
+  it('replaces a "Migrate" copy that had the keys inlined', () => withTmp(dir => {
+    writeFileSync(rootPath(dir), JSON.stringify({ mcpServers: { 'robrain-sensing': { command: 'node', args: ['/x.js'], env: { PERCEPTION_API_KEY: 'pk-secret' } } } }))
+    const result = writeRootMcpJson(dir, serversIn(dir, { includeControl: false }))
+    assert.equal(result.status === 'written' && result.migrated, true)
+    assert.ok(!readFileSync(rootPath(dir), 'utf8').includes('pk-secret'))
   }))
 })
 
-describe('migration from envFile wiring (2.8.2 builds before this fix)', () => {
-  it('rewrites envFile entries to env, removes .env.robrain, keeps other servers, inputs and keys', () => withTmp(dir => {
+describe('migration from .vscode/mcp.json (2.8.2–2.8.3)', () => {
+  it('moves envFile entries to .mcp.json, removes .env.robrain, keeps other servers, inputs and keys', () => withTmp(dir => {
     writeLegacyEnvFileWiring(dir, { github: { type: 'http', url: 'https://api.githubcopilot.com/mcp/' } })
     const wiring = wireVSCodeWorkspace(dir, serversIn(dir))
-    assert.deepEqual(wiring.mcp, { status: 'written', path: mcpPath(dir), migrated: true })
+    assert.deepEqual(wiring.mcp, { status: 'written', path: rootPath(dir), migrated: false })
+    assert.deepEqual(wiring.vscodeMcp, { status: 'removed', path: mcpPath(dir), deletedFile: false, names: ['robrain-sensing', 'robrain-control'] })
     assert.equal(wiring.envFile, 'removed')
     assert.equal(existsSync(join(dir, '.env.robrain')), false)
 
-    const raw = readFileSync(mcpPath(dir), 'utf8')
-    assert.ok(!raw.includes('envFile') && !raw.includes('secret'))
-    const cfg = JSON.parse(raw) as Record<string, any>
-    assert.equal(cfg.servers.github.url, 'https://api.githubcopilot.com/mcp/')
-    assert.equal(cfg.inputs[0].id, 'gh-token')
-    assert.deepEqual(cfg.custom, { keep: true })
-    assert.equal(cfg.servers['robrain-sensing'].env.ROBRAIN_PROJECT_ID, 'contoso-demo')
+    const vscode = readJson(mcpPath(dir))
+    assert.deepEqual(Object.keys(vscode.servers), ['github'])
+    assert.equal(vscode.inputs[0].id, 'gh-token')
+    assert.deepEqual(vscode.custom, { keep: true })
+    const root = readFileSync(rootPath(dir), 'utf8')
+    assert.ok(!root.includes('envFile') && !root.includes('secret'))
+    assert.equal(JSON.parse(root).mcpServers['robrain-sensing'].env.ROBRAIN_PROJECT_ID, 'contoso-demo')
   }))
 
-  it('also migrates an entry with keys inlined in env', () => withTmp(dir => {
+  it('deletes .vscode/mcp.json when RoBrain was all it held', () => withTmp(dir => {
     mkdirSync(join(dir, '.vscode'))
-    writeFileSync(mcpPath(dir), JSON.stringify({ servers: { 'robrain-sensing': { command: 'node', args: ['/x.js'], env: { PERCEPTION_API_KEY: 'pk-secret' } } } }))
-    const result = writeVSCodeWorkspaceMcp(dir, serversIn(dir, { includeControl: false }))
-    assert.equal(result.status === 'written' && result.migrated, true)
-    assert.ok(!readFileSync(mcpPath(dir), 'utf8').includes('pk-secret'))
+    writeFileSync(mcpPath(dir), JSON.stringify({ servers: { 'robrain-sensing': roBrainWorkspaceEntry('/x.js', { projectId: 'p' }) }, inputs: [] }))
+    const wiring = wireVSCodeWorkspace(dir, serversIn(dir))
+    assert.equal(wiring.vscodeMcp?.status === 'removed' && wiring.vscodeMcp.deletedFile, true)
+    assert.equal(existsSync(mcpPath(dir)), false)
   }))
 
-  it('is idempotent: the second run changes nothing and reports no migration', () => withTmp(dir => {
+  it('is idempotent: the second run changes nothing', () => withTmp(dir => {
     writeLegacyEnvFileWiring(dir)
     wireVSCodeWorkspace(dir, serversIn(dir))
-    const first = readFileSync(mcpPath(dir), 'utf8')
+    const first = readFileSync(rootPath(dir), 'utf8')
     const again = wireVSCodeWorkspace(dir, serversIn(dir))
     assert.equal(again.mcp.status, 'unchanged')
+    assert.equal(again.vscodeMcp?.status, 'none')
     assert.equal(again.envFile, 'absent')
-    assert.equal(again.rootMcp?.status, 'missing')
-    assert.equal(readFileSync(mcpPath(dir), 'utf8'), first)
+    assert.equal(readFileSync(rootPath(dir), 'utf8'), first)
   }))
 
   it('keeps .env.robrain while another server still uses it, or when RoBrain did not write it', () => withTmp(dir => {
@@ -194,40 +200,66 @@ describe('migration from envFile wiring (2.8.2 builds before this fix)', () => {
     assert.equal(readFileSync(join(dir, '.env.robrain'), 'utf8'), 'MY_OWN=1\n')
   }))
 
-  it('touches nothing else when mcp.json is refused', () => withTmp(dir => {
-    mkdirSync(join(dir, '.vscode'))
-    writeFileSync(mcpPath(dir), '{ /* x */ }')
-    writeFileSync(join(dir, '.env.robrain'), '# RoBrain keys for this repo\'s VS Code MCP servers\nK=v\n')
+  it('touches nothing else when .mcp.json is refused', () => withTmp(dir => {
+    writeLegacyEnvFileWiring(dir)
+    writeFileSync(rootPath(dir), '{ /* x */ }')
+    const before = readFileSync(mcpPath(dir), 'utf8')
     const wiring = wireVSCodeWorkspace(dir, serversIn(dir))
     assert.equal(wiring.mcp.status, 'refused')
     assert.equal(wiring.envFile, undefined)
+    assert.equal(readFileSync(mcpPath(dir), 'utf8'), before)
     assert.ok(existsSync(join(dir, '.env.robrain')))
   }))
 })
 
-describe('root .mcp.json (VS Code "Migrate" copies)', () => {
-  it('removes robrain-* and deletes the file when nothing else is in it', () => withTmp(dir => {
-    writeFileSync(join(dir, '.mcp.json'), JSON.stringify({ mcpServers: {
-      'robrain-sensing': { command: 'node', env: { PERCEPTION_API_KEY: 'pk-secret' } },
-      'robrain-control': { command: 'node', env: { PLANNING_API_KEY: 'pl-secret' } },
+describe('Claude Code and the shared .mcp.json', () => {
+  it('approves the RoBrain servers in .claude/settings.local.json, keeps other settings, once', () => withTmp(dir => {
+    mkdirSync(join(dir, '.claude'))
+    const p = join(dir, '.claude', 'settings.local.json')
+    writeFileSync(p, JSON.stringify({ permissions: { allow: ['Bash(ls)'] }, enabledMcpjsonServers: ['github'] }))
+    assert.equal(approveRoBrainForClaudeCode(dir, true), 'written')
+    assert.deepEqual(readJson(p), { permissions: { allow: ['Bash(ls)'] }, enabledMcpjsonServers: ['github', 'robrain-sensing', 'robrain-control'] })
+    assert.equal(approveRoBrainForClaudeCode(dir, true), 'unchanged')
+  }))
+
+  it('creates the settings file when missing, and leaves an unparseable one alone', () => withTmp(dir => {
+    assert.equal(approveRoBrainForClaudeCode(dir, false), 'written')
+    assert.deepEqual(readJson(join(dir, '.claude', 'settings.local.json')), { enabledMcpjsonServers: ['robrain-sensing'] })
+    writeFileSync(join(dir, '.claude', 'settings.local.json'), '{ // x\n}')
+    assert.equal(approveRoBrainForClaudeCode(dir, false), 'unparseable')
+  }))
+
+  it('flags Claude Code user-level entries that launch differently from .mcp.json', () => withTmp(dir => {
+    const servers = serversIn(dir)
+    writeRootMcpJson(dir, servers)
+    const claudeJson = join(dir, 'claude.json')
+    const spec = envPreloadImportSpecifier(servers.envPreloadPath)
+    writeFileSync(claudeJson, JSON.stringify({ theme: 'dark', mcpServers: {
+      'robrain-sensing': { command: 'node', args: [servers.sensingMcpPath], env: { PERCEPTION_API_KEY: 'k' } },
+      'robrain-control': { command: 'node', args: ['--import', spec, servers.controlMcpPath], env: {} },
     } }))
-    const result = removeRoBrainFromRootMcpJson(dir)
-    assert.deepEqual(result, { status: 'removed', path: join(dir, '.mcp.json'), deletedFile: true, names: ['robrain-sensing', 'robrain-control'] })
-    assert.equal(existsSync(join(dir, '.mcp.json')), false)
+    assert.deepEqual(claudeCodeEndpointMismatches(claudeJson, dir), ['robrain-sensing'])
+    assert.deepEqual(claudeCodeEndpointMismatches(join(dir, 'missing.json'), dir), [])
   }))
 
-  it('keeps other servers and keys', () => withTmp(dir => {
-    writeFileSync(join(dir, '.mcp.json'), JSON.stringify({ mcpServers: { 'robrain-sensing': {}, github: { url: 'u' } }, extra: 1 }))
-    const result = removeRoBrainFromRootMcpJson(dir)
-    assert.equal(result.status === 'removed' && result.deletedFile, false)
-    assert.deepEqual(readJson(join(dir, '.mcp.json')), { mcpServers: { github: { url: 'u' } }, extra: 1 })
-    assert.equal(removeRoBrainFromRootMcpJson(dir).status, 'none')
-  }))
+  it('install gives Claude Code the same launch as .mcp.json, and leaves other editors as they were', () => withTmp(dir => {
+    const servers = serversIn(dir)
+    writeRootMcpJson(dir, servers)
+    const spec = envPreloadImportSpecifier(servers.envPreloadPath)
+    const opts = {
+      sensingMcpPath: servers.sensingMcpPath, controlMcpPath: servers.controlMcpPath,
+      anthropicKey: '', perceptionUrl: 'https://p', perceptionKey: 'pk', planningUrl: 'https://c', planningKey: 'ck',
+      embeddingProvider: 'voyage', embeddingKey: '', thin: true, envPreloadImport: spec,
+    }
+    const claudeJson = join(dir, 'claude.json')
+    writeFileSync(claudeJson, JSON.stringify({ theme: 'dark' }))
+    writeMcpConfig(claudeJson, opts, 'claude-code')
+    assert.deepEqual(claudeCodeEndpointMismatches(claudeJson, dir), [])
+    assert.equal(readJson(claudeJson).theme, 'dark')
 
-  it('leaves an unparseable file alone', () => withTmp(dir => {
-    writeFileSync(join(dir, '.mcp.json'), '{ // x\n}')
-    assert.equal(removeRoBrainFromRootMcpJson(dir).status, 'unparseable')
-    assert.equal(readFileSync(join(dir, '.mcp.json'), 'utf8'), '{ // x\n}')
+    const cursorJson = join(dir, 'cursor.json')
+    writeMcpConfig(cursorJson, opts, 'cursor')
+    assert.deepEqual(readJson(cursorJson).mcpServers['robrain-sensing'].args, [servers.sensingMcpPath])
   }))
 })
 
@@ -325,7 +357,9 @@ describe('VS Code user-level mcp.json cleanup', () => {
 })
 
 describe('checkVSCodeWorkspace (doctor)', () => {
-  it('returns null without a .vscode/mcp.json', () => withTmp(dir => {
+  it('returns null when neither .mcp.json nor .vscode/mcp.json has RoBrain', () => withTmp(dir => {
+    assert.equal(checkVSCodeWorkspace(dir, null), null)
+    writeFileSync(rootPath(dir), JSON.stringify({ mcpServers: { github: {} } }))
     assert.equal(checkVSCodeWorkspace(dir, null), null)
   }))
 
@@ -333,43 +367,45 @@ describe('checkVSCodeWorkspace (doctor)', () => {
     wireVSCodeWorkspace(dir, serversIn(dir))
     const check = checkVSCodeWorkspace(dir, [join(dir, 'no-user-config.json')])
     assert.equal(check?.level, 'pass')
-    assert.match(check!.detail, /robrain-sensing, robrain-control/)
+    assert.match(check!.detail, /^\.mcp\.json — robrain-sensing, robrain-control/)
   }))
 
-  it('fails on a RoBrain entry that uses envFile and says to re-run init-project', () => withTmp(dir => {
+  it('fails on RoBrain wired only in .vscode/mcp.json (envFile or not) and says to re-run init-project', () => withTmp(dir => {
     writeLegacyEnvFileWiring(dir)
     const check = checkVSCodeWorkspace(dir, null)
     assert.equal(check?.level, 'fail')
-    assert.match(check!.detail, /envFile/)
+    assert.match(check!.detail, /Migration available/)
     assert.match(check!.hint!, /init-project/)
   }))
 
-  it('fails on keys inlined in .vscode/mcp.json', () => withTmp(dir => {
-    mkdirSync(join(dir, '.vscode'))
-    writeFileSync(mcpPath(dir), JSON.stringify({ servers: { 'robrain-sensing': { command: 'node', env: { PERCEPTION_API_KEY: 'pk' } } } }))
+  it('fails on envFile or keys in .mcp.json', () => withTmp(dir => {
+    writeFileSync(rootPath(dir), JSON.stringify({ mcpServers: { 'robrain-sensing': { command: 'node', envFile: VSCODE_ENV_FILE_REF } } }))
+    assert.match(checkVSCodeWorkspace(dir, null)!.detail, /envFile/)
+    writeFileSync(rootPath(dir), JSON.stringify({ mcpServers: { 'robrain-sensing': { command: 'node', env: { PERCEPTION_API_KEY: 'pk' } } } }))
     assert.match(checkVSCodeWorkspace(dir, null)!.detail, /PERCEPTION_API_KEY/)
   }))
 
   it('fails when the preload the entry loads is missing', () => withTmp(dir => {
     const servers = serversIn(dir)
-    writeVSCodeWorkspaceMcp(dir, servers)
+    writeRootMcpJson(dir, servers)
     rmSync(servers.envPreloadPath)
     const check = checkVSCodeWorkspace(dir, null)
     assert.equal(check?.level, 'fail')
     assert.match(check!.detail, /robrain-env\.mjs, which is missing/)
   }))
 
-  it('warns on a root .mcp.json copy, a user-level copy in any profile, or a leftover .env.robrain', () => withTmp(dir => {
+  it('warns on a .vscode/mcp.json copy, a user-level copy in any profile, or a leftover .env.robrain', () => withTmp(dir => {
     wireVSCodeWorkspace(dir, serversIn(dir))
-    writeFileSync(join(dir, '.mcp.json'), JSON.stringify({ mcpServers: { 'robrain-sensing': {} } }))
-    assert.match(checkVSCodeWorkspace(dir, null)!.detail, /root \.mcp\.json/)
-    rmSync(join(dir, '.mcp.json'))
+    mkdirSync(join(dir, '.vscode'), { recursive: true })
+    writeFileSync(mcpPath(dir), JSON.stringify({ servers: { 'robrain-sensing': {} } }))
+    assert.match(checkVSCodeWorkspace(dir, null)!.detail, /also in \.vscode\/mcp\.json/)
+    rmSync(mcpPath(dir))
 
     const profileMcp = join(dir, 'profile-mcp.json')
     writeFileSync(profileMcp, JSON.stringify({ servers: { 'robrain-sensing': {} } }))
     const check = checkVSCodeWorkspace(dir, [join(dir, 'default-mcp.json'), profileMcp])
     assert.equal(check?.level, 'warn')
-    assert.match(check!.detail, /ignores this repo's/)
+    assert.match(check!.detail, /user-level mcp\.json/)
 
     writeFileSync(join(dir, '.env.robrain'), 'K=v\n')
     assert.match(checkVSCodeWorkspace(dir, null)!.detail, /\.env\.robrain is no longer used/)

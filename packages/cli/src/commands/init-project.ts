@@ -6,8 +6,9 @@
 // Reads: package.json, README, git log, CLAUDE.md, AGENTS.md
 // Writes: CLAUDE.md + AGENTS.md instructions, optional .cursor/rules/robrain.mdc,
 //         with VS Code: .github/copilot-instructions.md, and on cloud installs
-//         .vscode/mcp.json (no keys: the servers read them from
-//         ~/.robrain/config.json through ~/.robrain/mcp/robrain-env.mjs),
+//         the root .mcp.json (read by Copilot and Claude Code; no keys:
+//         the servers read them from ~/.robrain/config.json through
+//         ~/.robrain/mcp/robrain-env.mjs),
 //         seeds 3-5 inferred decisions,
 //         triggers always-on summary generation.
 //
@@ -36,8 +37,11 @@ import {
 import type { RoBrainInstructionMode } from '../lib/editor.js'
 import { controlBundleReady } from '../lib/mcp-bundle.js'
 import {
+  approveRoBrainForClaudeCode,
+  claudeCodeEndpointMismatches,
   wireVSCodeWorkspace,
   VSCODE_ENV_FILE,
+  type ClaudeApproval,
   type VSCodeWorkspaceWiring,
 } from '../lib/vscode-workspace.js'
 import { ensureEnvPreload, envPreloadImportSpecifier } from '../lib/env-preload.js'
@@ -188,14 +192,17 @@ export async function initProjectCommand(opts: InitProjectOptions): Promise<void
   mdSpinner.succeed(`Editor instructions updated (${instructionExtras})`)
 
   // ── VS Code + Copilot: this repo's MCP servers (cloud installs) ─
-  // Per repo, not VS Code's user-level mcp.json: that file belongs to one VS
-  // Code profile, registers RoBrain in every workspace of it, and overrides a
-  // repo's same-named entry (install removes RoBrain from it). No keys and no
-  // envFile in .vscode/mcp.json: Copilot ignores envFile, and VS Code's
-  // "Migrate" copies a server's env into the repo's root .mcp.json. The
-  // servers get their URLs and keys from ~/.robrain/config.json through the
-  // robrain-env.mjs preload. Self-hosted installs keep their user-level wiring.
+  // In the root .mcp.json: Copilot's agent runtime reads it natively (VS Code
+  // marks .vscode/mcp.json servers "Migration available"), and Claude Code
+  // reads it too. Per repo, not VS Code's user-level mcp.json: that file
+  // belongs to one VS Code profile and overrides a repo's same-named entry
+  // (install removes RoBrain from it). No keys and no envFile: Copilot ignores
+  // envFile, and teams commit .mcp.json. The servers get their URLs and keys
+  // from ~/.robrain/config.json through the robrain-env.mjs preload.
+  // Self-hosted installs keep their user-level wiring.
   let vscodeWiring: VSCodeWorkspaceWiring | null = null
+  let claudeApproval: ClaudeApproval | null = null
+  let claudeMismatch: string[] = []
   if (hasVSCode && isCloudInstall()) {
     const includeControl = controlBundleReady(ROBRAIN_MCP_DIR)
     ensureEnvPreload()
@@ -208,8 +215,13 @@ export async function initProjectCommand(opts: InitProjectOptions): Promise<void
     if (vscodeWiring.mcp.status === 'refused') {
       const sensing = join(ROBRAIN_MCP_DIR, 'sensing', 'dist', 'index.js')
       console.log(chalk.yellow(`  ⚠ ${vscodeWiring.mcp.path} left untouched: ${vscodeWiring.mcp.reason}.`))
-      console.log(chalk.dim('    Remove its comments and re-run init-project, or add under "servers" yourself:'))
+      console.log(chalk.dim('    Remove its comments and re-run init-project, or add under "mcpServers" yourself:'))
       console.log(chalk.dim(`    "robrain-sensing": { "type": "stdio", "command": "node", "args": ["--import", "${envPreloadImportSpecifier()}", "${sensing}"], "env": { "ROBRAIN_MODE": "cloud", "ROBRAIN_PROJECT_ID": "${resolvedProjectId}" } }`))
+    } else {
+      // Claude Code reads the same .mcp.json: approve the servers we just wrote
+      // so it doesn't ask, and check its user-level entries launch the same way.
+      claudeApproval = approveRoBrainForClaudeCode(projectRoot, includeControl)
+      claudeMismatch = claudeCodeEndpointMismatches(join(homedir(), '.claude.json'), projectRoot)
     }
   }
 
@@ -267,19 +279,27 @@ export async function initProjectCommand(opts: InitProjectOptions): Promise<void
   if (hasVSCode) {
     console.log(chalk.dim('  Copilot:   ') + chalk.dim(`${COPILOT_INSTRUCTIONS_PATH} updated`))
     if (vscodeWiring && vscodeWiring.mcp.status !== 'refused') {
-      const { mcp, envFile, rootMcp } = vscodeWiring
+      const { mcp, envFile, vscodeMcp } = vscodeWiring
       const state = mcp.status === 'unchanged' ? 'already up to date'
         : mcp.migrated ? 'migrated (no more envFile or keys in it)' : 'written'
-      console.log(chalk.dim('  VS Code:   ') + chalk.dim(`.vscode/mcp.json ${state}; keys stay in ~/.robrain/config.json`))
+      console.log(chalk.dim('  MCP:       ') + chalk.dim(`.mcp.json ${state} (read by Copilot and Claude Code); keys stay in ~/.robrain/config.json`))
+      if (vscodeMcp?.status === 'removed') {
+        console.log(chalk.dim(`             Moved ${vscodeMcp.names.join(', ')} out of .vscode/mcp.json${vscodeMcp.deletedFile ? ' (deleted the file: nothing else was in it)' : ''}.`))
+      } else if (vscodeMcp?.status === 'unparseable') {
+        console.log(chalk.yellow('             ⚠ .vscode/mcp.json is not plain JSON — if it has robrain-* servers, remove them: Copilot would list each RoBrain tool twice.'))
+      }
       if (envFile === 'removed') {
         console.log(chalk.dim(`             Removed ${VSCODE_ENV_FILE} (no longer used).`))
       } else if (envFile === 'not-ours' || envFile === 'in-use') {
         console.log(chalk.yellow(`             ⚠ ${VSCODE_ENV_FILE} left in place (${envFile === 'in-use' ? 'another server in .vscode/mcp.json uses it' : 'not written by RoBrain'}). RoBrain no longer reads it.`))
       }
-      if (rootMcp?.status === 'removed') {
-        console.log(chalk.dim(`             Removed ${rootMcp.names.join(', ')} from .mcp.json${rootMcp.deletedFile ? ' (deleted the file: nothing else was in it)' : ''} — a copy VS Code's "Migrate" makes, with the keys inlined.`))
-      } else if (rootMcp?.status === 'unparseable') {
-        console.log(chalk.yellow('             ⚠ .mcp.json is not plain JSON — if it has robrain-* servers, remove them: Copilot would list each RoBrain tool twice.'))
+      if (claudeApproval === 'written') {
+        console.log(chalk.dim('             .claude/settings.local.json: Claude Code uses these servers without asking.'))
+      } else if (claudeApproval === 'unparseable') {
+        console.log(chalk.yellow('             ⚠ .claude/settings.local.json is not valid JSON — Claude Code will ask once before using the .mcp.json servers.'))
+      }
+      if (claudeMismatch.length > 0) {
+        console.log(chalk.yellow(`             ⚠ Claude Code's user-level ${claudeMismatch.join(', ')} start differently — run npx robrain install so both match (Claude Code warns otherwise).`))
       }
       console.log(chalk.dim('             Reload the VS Code window, and trust this folder: Restricted Mode turns off Copilot\'s agent tools.'))
     }

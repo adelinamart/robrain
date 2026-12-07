@@ -34,7 +34,7 @@ import {
 } from '../lib/mcp-bundle.js'
 import { installCodexHooks } from '../lib/codex-hooks.js'
 import { removeRoBrainFromVSCodeUserConfigs, type UserConfigCleanup } from '../lib/vscode-workspace.js'
-import { ensureEnvPreload } from '../lib/env-preload.js'
+import { ensureEnvPreload, envPreloadImportSpecifier } from '../lib/env-preload.js'
 import { downloadControlBundle } from '../lib/control-bundle.js'
 import { initProjectCommand }                                   from './init-project.js'
 import {
@@ -298,21 +298,27 @@ export async function installCommand(opts: InstallOptions): Promise<void> {
 
   const includeControl = controlBundleReady(ROBRAIN_MCP_DIR)
 
-  const mcpOpts = buildCloudMcpOptions(provisioned, {
-    includeControl,
-    codexHooksDir: resolveCodexHooksForInstall(editorsToConfig),
-  })
+  // The preload lets keyless repo entries (root .mcp.json, read by Copilot and
+  // Claude Code) find their keys; Claude Code's user-level entries start node
+  // the same way so both scopes share one endpoint.
+  ensureEnvPreload()
+  const mcpOpts = {
+    ...buildCloudMcpOptions(provisioned, {
+      includeControl,
+      codexHooksDir: resolveCodexHooksForInstall(editorsToConfig),
+    }),
+    envPreloadImport: envPreloadImportSpecifier(),
+  }
 
   let vscodeCleanup: Array<{ path: string; result: UserConfigCleanup }> = []
   for (const editor of editorsToConfig) {
     if (editor.editor === 'copilot') {
-      // Cloud installs wire VS Code per repo (init-project → .vscode/mcp.json).
+      // Cloud installs wire VS Code per repo (init-project → root .mcp.json).
       // A user-level file would register RoBrain in every workspace of a VS
       // Code profile, and VS Code prefers it over a repo's same-named entry —
       // so remove it from every profile's user-level mcp.json, not just
       // Default's. The repo entries read their keys through the env preload.
       vscodeCleanup = removeRoBrainFromVSCodeUserConfigs(editor.configPath)
-      ensureEnvPreload()
       continue
     }
     writeMcpConfig(editor.configPath, mcpOpts, editor.editor)

@@ -17,8 +17,8 @@ npx robrain@latest init-project --project-id <id>
 
 Then in VS Code: open the repo, trust the folder (Restricted Mode turns off
 Copilot's agent tools), and run **Developer: Reload Window**. Do it in every
-checkout and every VS Code profile you use: each checkout gets its own
-`.vscode/mcp.json`, and each profile reads it.
+checkout. Every VS Code profile reads the same repo file, so nothing is needed
+per profile.
 
 ## What gets written
 
@@ -26,8 +26,9 @@ checkout and every VS Code profile you use: each checkout gets its own
 |------|------------|-------|
 | `~/.robrain/config.json` | `install` | Perception and Control URLs and keys (the only copy of the keys) |
 | `~/.robrain/mcp/robrain-env.mjs` | `install`, `init-project` | A small preload. It fills the URLs and keys from `config.json` into the server's environment when the environment doesn't set them. It holds no secrets |
-| `<repo>/.vscode/mcp.json` | `init-project` | `robrain-sensing` and `robrain-control` under `servers`, with only `ROBRAIN_MODE` and `ROBRAIN_PROJECT_ID` in `env` |
+| `<repo>/.mcp.json` | `init-project` | `robrain-sensing` and `robrain-control` under `mcpServers`, with only `ROBRAIN_MODE` and `ROBRAIN_PROJECT_ID` in `env`. Read by GitHub Copilot and by Claude Code |
 | `<repo>/.github/copilot-instructions.md` | `init-project` | The RoBrain block: session start with the project id, and the rule to stop and ask on results that start with `⚠ ACKNOWLEDGEMENT REQUIRED` or `⚠ CONFLICT` |
+| `<repo>/.claude/settings.local.json` | `init-project` | `enabledMcpjsonServers`, so Claude Code uses the `.mcp.json` servers without asking |
 
 A server entry looks like this:
 
@@ -40,35 +41,35 @@ A server entry looks like this:
 }
 ```
 
-`.vscode/mcp.json` has no keys, so committing it leaks nothing. It does hold
-absolute paths under your home directory, so it is still better to leave it
-uncommitted and let each developer run `init-project`.
+`.mcp.json` has no keys, so committing it leaks nothing. It does hold absolute
+paths under your home directory, so if your team commits `.mcp.json`, let each
+developer run `init-project` rather than sharing their RoBrain entries.
 
-The file has no `envFile`. Copilot's agent harness ignores `envFile`, so
-servers configured that way started without their keys, and VS Code 1.149+
-marks them **Partially supported by Copilot**. Builds of 2.8.2 made before
-2.8.3 wrote `envFile` and a `.env.robrain` keys file. Re-running `init-project`
-migrates those entries and deletes `.env.robrain` (only if RoBrain wrote it and
-nothing else in `.vscode/mcp.json` uses it).
+### Why the root `.mcp.json`
+
+- **Copilot reads it natively.** VS Code 1.149+ marks every server in
+  `.vscode/mcp.json` **Migration available** and offers to move it to the
+  root `.mcp.json`. RoBrain 2.8.2 and 2.8.3 wrote `.vscode/mcp.json`;
+  re-running `init-project` moves RoBrain out of it (and deletes the file if
+  nothing else is in it).
+- **No `envFile`.** Copilot's agent runtime ignores `envFile`, so servers
+  configured that way started without their keys, and VS Code marked them
+  **Partially supported by Copilot**. Pre-release 2.8.2 builds wrote `envFile`
+  and a `.env.robrain` keys file; `init-project` deletes `.env.robrain` (only
+  if RoBrain wrote it and nothing else uses it).
+- **One file for Copilot and Claude Code.** Claude Code reads `.mcp.json`
+  too. `install` gives Claude Code's user-level RoBrain entries (in
+  `~/.claude.json`) the same command and args, so Claude Code sees one server
+  and reports no conflict between the two. The user-level entries stay so
+  Claude Code has RoBrain in repos that have no `.mcp.json` yet. Cursor and
+  Codex don't read `.mcp.json`; they keep their user-level entries.
 
 ### One entry per tool
 
-RoBrain is registered in one place only: the repo's `.vscode/mcp.json`. On a
-cloud install, `install` removes `robrain-*` from VS Code's user-level
+On a cloud install, `install` removes `robrain-*` from VS Code's user-level
 `mcp.json` in **every** profile (`User/mcp.json` and
 `User/profiles/<id>/mcp.json`). A user-level entry would register RoBrain in
-every workspace of that profile, and VS Code prefers it over the repo's entry.
-
-`init-project` also removes `robrain-*` from the repo's root `.mcp.json`. VS
-Code's **Migrate** action (Customizations → Migrations) writes copies there.
-Migrate also copies `env` values, so with an older wiring the keys ended up in
-that file, which nothing git-ignores. With both copies, Copilot lists each
-RoBrain tool twice.
-
-VS Code may still show **Migration available** next to the RoBrain servers and
-offer to move them to `.mcp.json`. It is a suggestion, not an error: the servers
-work as they are. Choose **Ignore**. If you migrate anyway, re-run
-`init-project`.
+every workspace of that profile, on top of the repo's.
 
 ## Check
 
@@ -77,13 +78,15 @@ npx robrain doctor
 ```
 
 The **VS Code (Copilot) wiring** check fails on a RoBrain entry that uses
-`envFile` or holds a key, and on a missing preload. It warns about a copy in the
-root `.mcp.json`, in a user-level `mcp.json`, or a leftover `.env.robrain`. Each
-message names the command that fixes it, usually `npx robrain init-project`.
+`envFile` or holds a key, on a missing preload, and on RoBrain wired only in
+`.vscode/mcp.json`. It warns about a copy in `.vscode/mcp.json`, in a
+user-level `mcp.json`, or a leftover `.env.robrain`. **Claude Code +
+.mcp.json** warns when Claude Code's user-level entries launch differently
+from the repo's. Each message names the command that fixes it.
 
 In VS Code, **Chat: Open Customizations → MCP Servers** should list
-`robrain-sensing` and `robrain-control` once each, under **Workspace**, with no
-"Partially supported" warning.
+`robrain-sensing` and `robrain-control` once each, under **Workspace**, from
+`.mcp.json`, with no "Partially supported" or "Migration available".
 
 ## Remove RoBrain from VS Code completely
 
@@ -91,19 +94,20 @@ Use this to go back to plain Copilot, for example between demo rehearsals. Run
 it in every checkout. The `jq` steps keep any other servers you have.
 
 ```bash
-# 1. This repo: the servers, the instruction block, and leftovers from older wiring
+# 1. This repo: the servers, plus leftovers from older wiring
 cd /path/to/repo
-jq 'del(.servers["robrain-sensing"], .servers["robrain-control"])' .vscode/mcp.json > .vscode/mcp.json.tmp && mv .vscode/mcp.json.tmp .vscode/mcp.json
 [ -f .mcp.json ] && jq 'del(.mcpServers["robrain-sensing"], .mcpServers["robrain-control"])' .mcp.json > .mcp.json.tmp && mv .mcp.json.tmp .mcp.json
+[ -f .vscode/mcp.json ] && jq 'del(.servers["robrain-sensing"], .servers["robrain-control"])' .vscode/mcp.json > .vscode/mcp.json.tmp && mv .vscode/mcp.json.tmp .vscode/mcp.json
 rm -f .env.robrain
 ```
 
-In `.github/copilot-instructions.md`, delete everything from `<!-- robrain -->`
-to `<!-- /robrain -->`. Do the same in `CLAUDE.md` and `AGENTS.md`, and delete
-`.cursor/rules/robrain.mdc`, if you also want those clean. If `init-project`
-created any of these files and nothing else is in them, delete the file, or use
-`git checkout -- <file>` / `git clean` when the repo had no RoBrain files to
-begin with.
+If `.mcp.json` is left with an empty `mcpServers` and RoBrain created it,
+delete it (`rm .mcp.json`). In `.github/copilot-instructions.md`, delete
+everything from `<!-- robrain -->` to `<!-- /robrain -->`. Do the same in
+`CLAUDE.md` and `AGENTS.md`, delete `.cursor/rules/robrain.mdc`, and remove
+`robrain-*` from `enabledMcpjsonServers` in `.claude/settings.local.json`, if
+you also want those clean. When the repo had no RoBrain files to begin with,
+`git checkout -- <file>` / `git clean` does the same.
 
 ```bash
 # 2. Every VS Code profile's user-level mcp.json (macOS paths; Linux: ~/.config/Code/User)
