@@ -8,12 +8,35 @@ import { existsSync, readFileSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
 import { cwd } from 'process'
-import { readConfig, isAuthenticated } from '../lib/config.js'
+import { readConfig, isAuthenticated, isCloudInstall } from '../lib/config.js'
 import { controlBundleReady, sensingBundleReady, resolveInstalledSensingMcpDir } from '../lib/mcp-bundle.js'
-import { detectEditors, cursorAppInstalled, resolveOpenAiBaseUrlFromEnv, usingLocalOpenAi, roBrainBlockReferencesRemovedTools } from '../lib/editor.js'
+import {
+  detectEditors,
+  cursorAppInstalled,
+  resolveOpenAiBaseUrlFromEnv,
+  usingLocalOpenAi,
+  roBrainBlockReferencesRemovedTools,
+  roBrainAckRuleMissesConflict,
+  COPILOT_INSTRUCTIONS_PATH,
+} from '../lib/editor.js'
+import { checkVSCodeWorkspace } from '../lib/vscode-workspace.js'
 import { gatherProjectInfo } from '../lib/project.js'
 
 const ROBRAIN_MCP_DIR = join(homedir(), '.robrain', 'mcp')
+
+/** Project files that carry the managed RoBrain block (init-project writes them). */
+const ROBRAIN_INSTRUCTION_FILES = ['AGENTS.md', 'CLAUDE.md', join('.cursor', 'rules', 'robrain.mdc'), COPILOT_INSTRUCTIONS_PATH]
+
+function repoHasRoBrainBlock(dir: string): boolean {
+  return ROBRAIN_INSTRUCTION_FILES.some(rel => {
+    try {
+      const p = join(dir, rel)
+      return existsSync(p) && readFileSync(p, 'utf8').includes('<!-- robrain -->')
+    } catch {
+      return false
+    }
+  })
+}
 const HEALTH_TIMEOUT_MS = 3_000
 
 type Level = 'pass' | 'warn' | 'fail'
@@ -97,15 +120,20 @@ export async function doctorCommand(): Promise<void> {
         })
   }
 
-  // 3 — editor wiring (all editor config formats mention the server by name)
+  // 3 — editor wiring (all editor config formats mention the server by name).
+  // VS Code counts when either its user-level mcp.json or this repo's
+  // .vscode/mcp.json (cloud installs, written by init-project) has RoBrain.
   const editors = detectEditors()
-  const wired = editors.filter(e => {
+  const mentionsSensing = (p: string): boolean => {
     try {
-      return existsSync(e.configPath) && readFileSync(e.configPath, 'utf8').includes('robrain-sensing')
+      return existsSync(p) && readFileSync(p, 'utf8').includes('robrain-sensing')
     } catch {
       return false
     }
-  })
+  }
+  const repoVSCodeConfig = join(cwd(), '.vscode', 'mcp.json')
+  const wired = editors.filter(e =>
+    mentionsSensing(e.configPath) || (e.editor === 'copilot' && mentionsSensing(repoVSCodeConfig)))
   if (wired.length > 0) {
     checks.push({
       level:  'pass',
@@ -121,6 +149,23 @@ export async function doctorCommand(): Promise<void> {
         : 'no supported editor detected',
       hint:  'Run: npx robrain install (add --editor claude-code | cursor | copilot | codex to target one)',
     })
+  }
+
+  // 3a — VS Code + Copilot in this repo: servers under "servers", keys file
+  // present and private, and not also registered user-level (duplicate tools).
+  const vscodeUserConfig = editors.find(e => e.editor === 'copilot')?.configPath ?? null
+  if (vscodeUserConfig) {
+    const vscodeCheck = checkVSCodeWorkspace(cwd(), vscodeUserConfig)
+    if (vscodeCheck) {
+      checks.push({ label: 'VS Code (Copilot) wiring', ...vscodeCheck })
+    } else if (isCloudInstall() && repoHasRoBrainBlock(cwd())) {
+      checks.push({
+        level:  'warn',
+        label:  'VS Code (Copilot) wiring',
+        detail: 'this repo has no .vscode/mcp.json — Copilot here has no RoBrain tools',
+        hint:   'Run: npx robrain init-project in this directory',
+      })
+    }
   }
 
   // 3b — Cursor installed but invisible to detection. Cursor only creates
@@ -250,12 +295,14 @@ export async function doctorCommand(): Promise<void> {
   // and unmarked legacy blocks so the fix (re-run init-project) is actionable
   // instead of silent. Covers the Cursor rule too — same block in all three.
   const staleFiles: string[] = []
-  for (const rel of ['AGENTS.md', 'CLAUDE.md', join('.cursor', 'rules', 'robrain.mdc')]) {
+  const oldAckFiles: string[] = []
+  for (const rel of ROBRAIN_INSTRUCTION_FILES) {
     try {
       const p = join(cwd(), rel)
-      if (existsSync(p) && roBrainBlockReferencesRemovedTools(readFileSync(p, 'utf8'))) {
-        staleFiles.push(rel)
-      }
+      if (!existsSync(p)) continue
+      const text = readFileSync(p, 'utf8')
+      if (roBrainBlockReferencesRemovedTools(text)) staleFiles.push(rel)
+      else if (roBrainAckRuleMissesConflict(text)) oldAckFiles.push(rel)
     } catch { /* unreadable — skip */ }
   }
   if (staleFiles.length > 0) {
@@ -263,6 +310,14 @@ export async function doctorCommand(): Promise<void> {
       level: 'warn',
       label: 'RoBrain instructions',
       detail: `${staleFiles.join(', ')} reference removed Control tools — the agent will call tools that don't exist`,
+      hint:  'Run: npx robrain init-project in this directory to regenerate the block',
+    })
+  }
+  if (oldAckFiles.length > 0) {
+    checks.push({
+      level: 'warn',
+      label: 'RoBrain instructions',
+      detail: `${oldAckFiles.join(', ')}: the acknowledgement rule predates "⚠ CONFLICT" — the agent may not stop on a conflict verdict`,
       hint:  'Run: npx robrain init-project in this directory to regenerate the block',
     })
   }

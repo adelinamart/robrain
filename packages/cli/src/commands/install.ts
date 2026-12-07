@@ -33,6 +33,7 @@ import {
   McpBundleError,
 } from '../lib/mcp-bundle.js'
 import { installCodexHooks } from '../lib/codex-hooks.js'
+import { removeRoBrainFromVSCodeUserConfig, type UserConfigCleanup } from '../lib/vscode-workspace.js'
 import { downloadControlBundle } from '../lib/control-bundle.js'
 import { initProjectCommand }                                   from './init-project.js'
 import {
@@ -301,7 +302,15 @@ export async function installCommand(opts: InstallOptions): Promise<void> {
     codexHooksDir: resolveCodexHooksForInstall(editorsToConfig),
   })
 
+  let vscodeCleanup: UserConfigCleanup | null = null
   for (const editor of editorsToConfig) {
+    if (editor.editor === 'copilot') {
+      // Cloud installs wire VS Code per repo (init-project → .vscode/mcp.json).
+      // The user-level file would register RoBrain in every workspace of one
+      // VS Code profile, and VS Code prefers it over a repo's same-named entry.
+      vscodeCleanup = removeRoBrainFromVSCodeUserConfig(editor.configPath)
+      continue
+    }
     writeMcpConfig(editor.configPath, mcpOpts, editor.editor)
   }
 
@@ -337,6 +346,15 @@ export async function installCommand(opts: InstallOptions): Promise<void> {
   console.log(chalk.dim('  Configured for: ') + editorsToConfig.map(e => e.label).join(', '))
   printUndetectedEditorHints()
   console.log(chalk.dim('  Cloud thin client: classification runs server-side — no local API keys needed.'))
+  if (editorsToConfig.some(e => e.editor === 'copilot')) {
+    console.log(chalk.dim('  GitHub Copilot (VS Code) is wired per repo: ') + chalk.cyan('npx robrain init-project')
+      + chalk.dim(' in each repo writes .vscode/mcp.json.'))
+    if (vscodeCleanup === 'removed') {
+      console.log(chalk.dim('  Removed RoBrain from VS Code\'s user-level mcp.json (it would override each repo\'s .vscode/mcp.json).'))
+    } else if (vscodeCleanup === 'unparseable') {
+      console.log(chalk.yellow('  ⚠ VS Code\'s user-level mcp.json is not plain JSON — left untouched. Remove any robrain-* servers from it by hand.'))
+    }
+  }
   console.log()
 
   await chainInitAfterInstall(opts)
