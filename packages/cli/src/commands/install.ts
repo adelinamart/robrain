@@ -33,7 +33,8 @@ import {
   McpBundleError,
 } from '../lib/mcp-bundle.js'
 import { installCodexHooks } from '../lib/codex-hooks.js'
-import { removeRoBrainFromVSCodeUserConfig, type UserConfigCleanup } from '../lib/vscode-workspace.js'
+import { removeRoBrainFromVSCodeUserConfigs, type UserConfigCleanup } from '../lib/vscode-workspace.js'
+import { ensureEnvPreload } from '../lib/env-preload.js'
 import { downloadControlBundle } from '../lib/control-bundle.js'
 import { initProjectCommand }                                   from './init-project.js'
 import {
@@ -302,13 +303,16 @@ export async function installCommand(opts: InstallOptions): Promise<void> {
     codexHooksDir: resolveCodexHooksForInstall(editorsToConfig),
   })
 
-  let vscodeCleanup: UserConfigCleanup | null = null
+  let vscodeCleanup: Array<{ path: string; result: UserConfigCleanup }> = []
   for (const editor of editorsToConfig) {
     if (editor.editor === 'copilot') {
       // Cloud installs wire VS Code per repo (init-project → .vscode/mcp.json).
-      // The user-level file would register RoBrain in every workspace of one
-      // VS Code profile, and VS Code prefers it over a repo's same-named entry.
-      vscodeCleanup = removeRoBrainFromVSCodeUserConfig(editor.configPath)
+      // A user-level file would register RoBrain in every workspace of a VS
+      // Code profile, and VS Code prefers it over a repo's same-named entry —
+      // so remove it from every profile's user-level mcp.json, not just
+      // Default's. The repo entries read their keys through the env preload.
+      vscodeCleanup = removeRoBrainFromVSCodeUserConfigs(editor.configPath)
+      ensureEnvPreload()
       continue
     }
     writeMcpConfig(editor.configPath, mcpOpts, editor.editor)
@@ -349,10 +353,12 @@ export async function installCommand(opts: InstallOptions): Promise<void> {
   if (editorsToConfig.some(e => e.editor === 'copilot')) {
     console.log(chalk.dim('  GitHub Copilot (VS Code) is wired per repo: ') + chalk.cyan('npx robrain init-project')
       + chalk.dim(' in each repo writes .vscode/mcp.json.'))
-    if (vscodeCleanup === 'removed') {
-      console.log(chalk.dim('  Removed RoBrain from VS Code\'s user-level mcp.json (it would override each repo\'s .vscode/mcp.json).'))
-    } else if (vscodeCleanup === 'unparseable') {
-      console.log(chalk.yellow('  ⚠ VS Code\'s user-level mcp.json is not plain JSON — left untouched. Remove any robrain-* servers from it by hand.'))
+    for (const { path, result } of vscodeCleanup) {
+      if (result === 'removed') {
+        console.log(chalk.dim(`  Removed RoBrain from VS Code's user-level ${path} (it would override each repo's .vscode/mcp.json).`))
+      } else if (result === 'unparseable') {
+        console.log(chalk.yellow(`  ⚠ ${path} is not plain JSON — left untouched. Remove any robrain-* servers from it by hand.`))
+      }
     }
   }
   console.log()

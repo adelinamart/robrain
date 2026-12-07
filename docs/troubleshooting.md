@@ -28,6 +28,25 @@ The developer needs two habits:
 
 Everything else — capture, extraction, storage, embedding — happens without you doing anything.
 
+### VS Code: RoBrain servers "Partially supported by Copilot", or each tool listed twice
+
+VS Code 1.149+ shows **Partially supported by Copilot … Environment files are
+not supported by the Copilot harness** on a `.vscode/mcp.json` entry that uses
+`envFile`. Pre-release 2.8.2 builds wrote RoBrain's servers that way, so they
+started without their keys. Each RoBrain tool listed twice usually means VS
+Code's **Migrate** action copied the servers into the repo's root `.mcp.json`,
+with the keys inlined. Upgrade, then fix each checkout:
+
+```bash
+npx robrain@latest install
+npx robrain@latest init-project --project-id <id>
+npx robrain doctor
+```
+
+`init-project` rewrites the entries without `envFile` or keys, deletes
+`.env.robrain`, and removes the root `.mcp.json` copies. Reload the VS Code
+window afterwards. Details and complete removal: [RoBrain in VS Code](vscode-copilot.md).
+
 ### When are decisions actually written? (what "closing a session" means)
 
 Decisions do **not** wait for the session to end. The normal path is asynchronous: Sensing buffers each turn, its classifier examines the buffer off the hot path, and anything that clears the confidence gate POSTs to Perception within seconds — mid-conversation, no action needed. If that's not happening, the classifier path is failing (usually a missing/invalid LLM key in the Sensing MCP env, or Perception rejecting writes — see the silent-401 section below), and diagnosing that beats manually flushing.

@@ -237,11 +237,14 @@ describe('cloud install (thin client)', () => {
     assert.equal(savedId(), first)
   })
 
-  it('wires Copilot per repo: removes RoBrain from VS Code\'s user-level mcp.json instead of writing it', async () => {
+  it('wires Copilot per repo: removes RoBrain from every VS Code profile\'s user-level mcp.json instead of writing it', async () => {
     resetStubModes()
     const vscodeUser = join(fakeHome, '.config', 'Code', 'User')
     mkdirSync(vscodeUser, { recursive: true })
     const userMcp = join(vscodeUser, 'mcp.json')
+    const profileMcp = join(vscodeUser, 'profiles', 'dev-b', 'mcp.json')
+    mkdirSync(join(vscodeUser, 'profiles', 'dev-b'), { recursive: true })
+    writeFileSync(profileMcp, JSON.stringify({ servers: { 'robrain-control': { command: 'node' } } }))
     // What 2.7.0–2.8.1 left behind, next to a server of the user's own.
     writeFileSync(userMcp, JSON.stringify({
       servers: {
@@ -263,7 +266,11 @@ describe('cloud install (thin client)', () => {
     const cfg = JSON.parse(readFileSync(userMcp, 'utf8')) as { servers: Record<string, unknown> }
     assert.deepEqual(Object.keys(cfg.servers), ['github'])
     assert.match(lines.join('\n'), /npx robrain init-project/)
-    assert.match(lines.join('\n'), /Removed RoBrain from VS Code's user-level mcp\.json \(it would override/)
+    assert.deepEqual(JSON.parse(readFileSync(profileMcp, 'utf8')), { servers: {} })
+    assert.match(lines.join('\n'), /Removed RoBrain from VS Code's user-level .*User\/mcp\.json \(it would override/)
+    assert.match(lines.join('\n'), /user-level .*profiles\/dev-b\/mcp\.json/)
+    // The repo entries init-project writes read their keys through this preload.
+    assert.ok(existsSync(join(fakeHome, '.robrain', 'mcp', 'robrain-env.mjs')))
     rmSync(join(fakeHome, '.config'), { recursive: true, force: true })
   })
 
