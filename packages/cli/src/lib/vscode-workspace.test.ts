@@ -232,6 +232,20 @@ describe('Claude Code and the shared .mcp.json', () => {
     assert.equal(excludeRootMcpJsonFromGit(tracked), 'tracked')
   }))
 
+  it('anchors the exclude pattern at the repo top level for a project in a subfolder', () => withTmp(dir => {
+    execFileSync('git', ['-C', dir, 'init', '-q'])
+    const sub = join(dir, 'apps', 'web shop')
+    mkdirSync(sub, { recursive: true })
+    writeFileSync(join(dir, '.mcp.json'), '{}')
+    writeRootMcpJson(sub, serversIn(sub))
+    assert.equal(excludeRootMcpJsonFromGit(sub), 'excluded')
+    const status = execFileSync('git', ['-C', dir, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' })
+    assert.doesNotMatch(status, /apps\/web shop\/\.mcp\.json/)
+    // The top-level .mcp.json is not RoBrain's and stays visible.
+    assert.match(status, /^\?\? \.mcp\.json$/m)
+    assert.equal(excludeRootMcpJsonFromGit(sub), 'already')
+  }))
+
   it('flags Claude Code user-level entries that launch differently from .mcp.json', () => withTmp(dir => {
     const servers = serversIn(dir)
     writeRootMcpJson(dir, servers)

@@ -296,6 +296,8 @@ export async function initProjectCommand(opts: InitProjectOptions): Promise<void
       }
       if (gitExclude === 'excluded') {
         console.log(chalk.dim('             Added .mcp.json to .git/info/exclude (it holds this machine\'s paths; local only, .gitignore untouched).'))
+      } else if (gitExclude === 'failed') {
+        console.log(chalk.yellow('             ⚠ Could not add .mcp.json to .git/info/exclude — it holds this machine\'s paths; don\'t commit it.'))
       } else if (gitExclude === 'tracked') {
         console.log(chalk.yellow('             ⚠ git tracks .mcp.json — RoBrain\'s entries hold this machine\'s paths; don\'t commit them (each developer runs init-project).'))
       }

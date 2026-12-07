@@ -40,9 +40,10 @@
 // cloud installs (see removeRoBrainFromVSCodeUserConfigs).
 // ─────────────────────────────────────────────────────────────
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs'
 import { execFileSync } from 'child_process'
-import { dirname, join, resolve } from 'path'
+import { homedir } from 'os'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { fileURLToPath } from 'url'
 import { isDeepStrictEqual } from 'util'
 import { ENV_PRELOAD_PATH, envPreloadImportSpecifier } from './env-preload.js'
@@ -508,7 +509,7 @@ export function checkVSCodeUserConfigs(userConfigPaths: string[]): VSCodeWorkspa
 // ── Claude Code: the same root .mcp.json ─────────────────────────
 
 export type GitExcludeResult =
-  /** Added `/.mcp.json` to the repo's .git/info/exclude. */
+  /** Added this repo's .mcp.json to .git/info/exclude. */
   | 'excluded'
   /** Already excluded or ignored. */
   | 'already'
@@ -516,22 +517,36 @@ export type GitExcludeResult =
   | 'tracked'
   /** Not a git repo, or git unavailable. */
   | 'no-git'
+  /** A git repo, but the exclude file could not be written. */
+  | 'failed'
 
 /**
  * Keeps an untracked root .mcp.json out of git, locally: RoBrain's entries
  * hold this machine's paths (home directory, user name), which teammates
- * should not receive. Uses .git/info/exclude, which is never committed, so the
- * repo's own .gitignore is untouched. When git already tracks .mcp.json the
- * team shares that file on purpose; it is left alone and the caller warns.
+ * should not receive. Uses the repo's info/exclude, which is never committed,
+ * so the repo's own .gitignore is untouched. When git already tracks .mcp.json
+ * the team shares that file on purpose; it is left alone and the caller warns.
+ *
+ * The pattern is anchored at the repo's top level, so it also covers a
+ * project inside a monorepo. git runs with fsmonitor off and a timeout, from
+ * outside the repo (`-C` points it at the repo).
  */
 export function excludeRootMcpJsonFromGit(projectRoot: string): GitExcludeResult {
   const git = (...args: string[]): string =>
-    execFileSync('git', ['-C', projectRoot, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+    execFileSync('git', ['-c', 'core.fsmonitor=false', '-C', projectRoot, ...args], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 10_000,
+      cwd: homedir(),
+    }).trim()
+  let topLevel: string
   try {
-    git('rev-parse', '--git-dir')
+    topLevel = git('rev-parse', '--show-toplevel')
   } catch {
     return 'no-git'
   }
+  const rel = relative(realpathSync(topLevel), realpathSync(projectRoot))
+  if (rel.startsWith('..') || isAbsolute(rel)) return 'no-git'
   try {
     git('ls-files', '--error-unmatch', '.mcp.json')
     return 'tracked'
@@ -546,13 +561,18 @@ export function excludeRootMcpJsonFromGit(projectRoot: string): GitExcludeResult
   }
   try {
     const exclude = resolve(projectRoot, git('rev-parse', '--git-path', 'info/exclude'))
+    if (basename(exclude) !== 'exclude' || basename(dirname(exclude)) !== 'info') return 'failed'
+    // Leading-slash patterns are anchored at the top level; escape glob characters in folder names.
+    const pattern = '/' + [...rel.split(sep).filter(Boolean), '.mcp.json']
+      .map(part => part.replace(/[\\*?[\]!# ]/g, c => `\\${c}`))
+      .join('/')
     mkdirSync(dirname(exclude), { recursive: true })
     const current = existsSync(exclude) ? readFileSync(exclude, 'utf8') : ''
-    const sep = current === '' || current.endsWith('\n') ? '' : '\n'
-    writeFileSync(exclude, `${current}${sep}# RoBrain: .mcp.json holds this machine's paths\n/.mcp.json\n`, 'utf8')
+    const nl = current === '' || current.endsWith('\n') ? '' : '\n'
+    writeFileSync(exclude, `${current}${nl}# RoBrain: .mcp.json holds this machine's paths\n${pattern}\n`, 'utf8')
     return 'excluded'
   } catch {
-    return 'no-git'
+    return 'failed'
   }
 }
 
