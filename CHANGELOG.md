@@ -1,0 +1,48 @@
+# Changelog
+
+User-facing changes to the `robrain` CLI and its MCP servers. Release steps are
+in [docs/release.md](docs/release.md).
+
+## 2.8.3 — 2026-12-07
+
+GitHub Copilot in VS Code now gets RoBrain's project id and keys with no
+warning. This release includes everything prepared for 2.8.2, which was tagged
+but never published to npm.
+
+### VS Code (GitHub Copilot)
+
+- `init-project` writes the repo's `.vscode/mcp.json` without `envFile` and
+  without keys. Each RoBrain server entry has only `ROBRAIN_MODE` and
+  `ROBRAIN_PROJECT_ID` in `env`. It starts Node with
+  `--import ~/.robrain/mcp/robrain-env.mjs`, a small preload that fills the
+  Perception and Control URLs and keys from `~/.robrain/config.json` when the
+  environment doesn't set them. VS Code 1.149+ no longer marks the servers
+  "Partially supported by Copilot". Copilot's agent harness ignores `envFile`,
+  so before this change the servers started without their keys: Control
+  answered "unavailable" and Sensing sent turns to `localhost`.
+- Re-running `init-project` migrates RoBrain entries that use `envFile` or hold
+  keys. It deletes the `.env.robrain` that pre-release 2.8.2 builds wrote, once
+  nothing else uses it. It also removes `robrain-*` copies from the repo's root
+  `.mcp.json`. VS Code's **Migrate** action writes those copies, with the keys
+  inlined, and they make Copilot list each RoBrain tool twice. Other servers,
+  `inputs` and unknown keys are kept. Running it again changes nothing.
+- On cloud installs, `install` removes RoBrain from the user-level `mcp.json` of
+  **every** VS Code profile, not only the Default profile, so each RoBrain tool
+  is registered once, from the repo.
+- `doctor` fails on a RoBrain VS Code entry that uses `envFile` or holds a key,
+  in the repo or at user level, and on a missing preload. It warns about
+  duplicate copies and a leftover `.env.robrain`. Each message says to re-run
+  `init-project` (or `install`).
+- New guide: [RoBrain in VS Code](docs/vscode-copilot.md), covering setup, the
+  files involved, and how to remove RoBrain from VS Code completely.
+
+### From the unpublished 2.8.2
+
+- GitHub Copilot is wired per repo through `.vscode/mcp.json` and
+  `.github/copilot-instructions.md`, not through VS Code's user-level
+  `mcp.json`.
+- The RoBrain block in `CLAUDE.md`, `AGENTS.md`, the Cursor rule and
+  `.github/copilot-instructions.md` tells the agent to stop and ask on results
+  that start with `⚠ CONFLICT`, as well as `⚠ ACKNOWLEDGEMENT REQUIRED`.
+  `doctor` flags blocks written before this rule. Re-run `init-project` to
+  update them.
