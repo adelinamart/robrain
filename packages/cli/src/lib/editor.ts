@@ -121,8 +121,7 @@ export function detectEditors(): DetectedEditor[] {
     found.push({ editor: 'cursor', configPath: cursorPath, label: 'Cursor' })
   }
 
-  // VS Code + Copilot — check for .vscode in common locations
-  // Copilot MCP config lives in VS Code user settings dir
+  // VS Code + Copilot — VS Code's User directory (never ~/.vscode, the extensions folder)
   const vscodeSettings = getVSCodeSettingsPath()
   if (vscodeSettings) {
     found.push({ editor: 'copilot', configPath: vscodeSettings, label: 'GitHub Copilot (VS Code)' })
@@ -501,6 +500,20 @@ export function roBrainBlockReferencesRemovedTools(fileContent: string): boolean
   }
   return REMOVED_CONTROL_TOOLS.some(t => fileContent.includes(t))
 }
+/**
+ * True when the marked RoBrain block carries the Control acknowledgement rule
+ * from 2.8.1 and earlier, which stops only on "⚠ ACKNOWLEDGEMENT REQUIRED" and not
+ * on control_check_task's "⚠ CONFLICT" verdict. Sensing-only blocks have no
+ * acknowledgement rule and are never flagged.
+ */
+export function roBrainAckRuleMissesConflict(fileContent: string): boolean {
+  const start = fileContent.indexOf(ROBRAIN_MARKER_START)
+  if (start === -1) return false
+  const end = fileContent.indexOf(ROBRAIN_MARKER_END, start)
+  const block = end === -1 ? fileContent.slice(start) : fileContent.slice(start, end)
+  return block.includes('ACKNOWLEDGEMENT') && !block.includes('⚠ CONFLICT')
+}
+
 export type RoBrainInstructionMode = 'sensing-only' | 'sensing+control'
 
 /** Shared body for CLAUDE.md, AGENTS.md, and `.cursor/rules/robrain.mdc` (keep in sync). */
@@ -585,8 +598,8 @@ sensing_end_session(session_id="<stored session_id>", summary="one sentence: wha
 
 ### Acknowledgement rule
 When a control_get_context or control_check_task result leads with "⚠ ACKNOWLEDGEMENT
-REQUIRED", present the warning to the user verbatim, ask for explicit confirmation,
-and do NOT proceed with the conflicting approach until the user responds.
+REQUIRED" or "⚠ CONFLICT", present the warning to the user verbatim, ask for explicit
+confirmation, and do NOT proceed with the conflicting approach until the user responds.
 `
 }
 
@@ -644,6 +657,20 @@ export function writeAgentsMd(
     join(projectRoot, 'AGENTS.md'),
     roBrainMarkedBlock(projectId, mode),
   )
+}
+
+/** Path of the repo-wide instructions GitHub Copilot reads in VS Code. */
+export const COPILOT_INSTRUCTIONS_PATH = join('.github', 'copilot-instructions.md')
+
+/** Writes/updates `.github/copilot-instructions.md` (GitHub Copilot). Same managed block as CLAUDE.md. */
+export function writeCopilotInstructions(
+  projectRoot: string,
+  projectId: string,
+  mode: RoBrainInstructionMode = 'sensing+control',
+): void {
+  const filePath = join(projectRoot, COPILOT_INSTRUCTIONS_PATH)
+  mkdirSync(dirname(filePath), { recursive: true })
+  upsertRoBrainMarkdownBlock(filePath, roBrainMarkedBlock(projectId, mode))
 }
 
 /** Writes `.cursor/rules/robrain.mdc` when Cursor is used. Replaces any existing RoBrain block in place; appends if markers are missing; creates the file (with frontmatter) if absent. Returns true when the file is written or updated. */

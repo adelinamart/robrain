@@ -5,6 +5,8 @@
 // Warm-starts the memory store from existing codebase context.
 // Reads: package.json, README, git log, CLAUDE.md, AGENTS.md
 // Writes: CLAUDE.md + AGENTS.md instructions, optional .cursor/rules/robrain.mdc,
+//         with VS Code: .github/copilot-instructions.md, and on cloud installs
+//         .vscode/mcp.json + .env.robrain (0600, git-ignored),
 //         seeds 3-5 inferred decisions,
 //         triggers always-on summary generation.
 //
@@ -18,11 +20,28 @@ import { cwd } from 'process'
 import { existsSync, readFileSync } from 'fs'
 import { homedir } from 'os'
 import { dirname, join } from 'path'
-import { readConfig, isAuthenticated } from '../lib/config.js'
+import { readConfig, isAuthenticated, isCloudInstall } from '../lib/config.js'
 import { recommendClaudePlugin } from '../lib/claude-plugin.js'
 import { gatherProjectInfo, seedProjectMemory } from '../lib/project.js'
-import { detectEditors, writeClaudeMd, writeCursorRoBrainRule, writeAgentsMd } from '../lib/editor.js'
+import {
+  detectEditors,
+  editorConfigPath,
+  writeClaudeMd,
+  writeCursorRoBrainRule,
+  writeAgentsMd,
+  writeCopilotInstructions,
+  COPILOT_INSTRUCTIONS_PATH,
+} from '../lib/editor.js'
 import type { RoBrainInstructionMode } from '../lib/editor.js'
+import { controlBundleReady } from '../lib/mcp-bundle.js'
+import {
+  buildVSCodeCloudEnv,
+  wireVSCodeWorkspace,
+  VSCODE_ENV_FILE,
+  type VSCodeWorkspaceWiring,
+} from '../lib/vscode-workspace.js'
+
+const ROBRAIN_MCP_DIR = join(homedir(), '.robrain', 'mcp')
 
 interface InitProjectOptions {
   projectId?:        string
@@ -149,7 +168,9 @@ export async function initProjectCommand(opts: InitProjectOptions): Promise<void
   const editors = detectEditors()
   const hasCursor = editors.some(e => e.editor === 'cursor')
   const hasCodex  = editors.some(e => e.editor === 'codex')
-  const instructionExtras = hasCursor ? 'CLAUDE.md + AGENTS.md + Cursor' : 'CLAUDE.md + AGENTS.md'
+  // VS Code's User directory exists → VS Code (and with it Copilot) is installed.
+  const hasVSCode = editorConfigPath('copilot') !== null
+  const instructionExtras = ['CLAUDE.md', 'AGENTS.md', ...(hasCursor ? ['Cursor'] : []), ...(hasVSCode ? ['Copilot'] : [])].join(' + ')
   const mdSpinner = createSpinner({
     text: `Writing editor instructions (${instructionExtras})...`,
     color: 'green',
@@ -160,7 +181,40 @@ export async function initProjectCommand(opts: InitProjectOptions): Promise<void
   if (hasCursor) {
     cursorRuleApplied = writeCursorRoBrainRule(projectRoot, resolvedProjectId, instructionMode)
   }
+  if (hasVSCode) {
+    writeCopilotInstructions(projectRoot, resolvedProjectId, instructionMode)
+  }
   mdSpinner.succeed(`Editor instructions updated (${instructionExtras})`)
+
+  // ── VS Code + Copilot: this repo's MCP servers (cloud installs) ─
+  // Per repo, not VS Code's user-level mcp.json: that file belongs to one VS
+  // Code profile, registers RoBrain in every workspace of it, and overrides a
+  // repo's same-named entry (install removes RoBrain from it). Keys go in
+  // .env.robrain (0600, git-ignored), never in .vscode/mcp.json. Self-hosted
+  // installs keep their user-level wiring from `robrain install`.
+  let vscodeWiring: VSCodeWorkspaceWiring | null = null
+  if (hasVSCode && isCloudInstall()) {
+    const includeControl = controlBundleReady(ROBRAIN_MCP_DIR)
+    vscodeWiring = wireVSCodeWorkspace(
+      projectRoot,
+      {
+        sensingMcpPath: join(ROBRAIN_MCP_DIR, 'sensing', 'dist', 'index.js'),
+        controlMcpPath: join(ROBRAIN_MCP_DIR, 'control', 'dist', 'index.js'),
+        includeControl,
+      },
+      buildVSCodeCloudEnv({
+        perceptionUrl: config.perceptionUrl ?? '',
+        perceptionKey: config.perceptionKey ?? '',
+        planningUrl:   config.planningUrl,
+        planningKey:   config.planningKey,
+      }, includeControl),
+    )
+    if (vscodeWiring.mcp.status === 'refused') {
+      console.log(chalk.yellow(`  ⚠ ${vscodeWiring.mcp.path} left untouched: ${vscodeWiring.mcp.reason}.`))
+      console.log(chalk.dim(`    Remove its comments and re-run init-project (it then writes ${VSCODE_ENV_FILE} too), or add under "servers" yourself:`))
+      console.log(chalk.dim(`    "robrain-sensing": { "type": "stdio", "command": "node", "args": ["${join(ROBRAIN_MCP_DIR, 'sensing', 'dist', 'index.js')}"], "envFile": "\${workspaceFolder}/${VSCODE_ENV_FILE}" }`))
+    }
+  }
 
   // ── Recommend the Claude Code plugin to the team ───────────
   // Written to .claude/settings.json: teammates who trust this repo get an
@@ -213,10 +267,21 @@ export async function initProjectCommand(opts: InitProjectOptions): Promise<void
         ),
     )
   }
+  if (hasVSCode) {
+    console.log(chalk.dim('  Copilot:   ') + chalk.dim(`${COPILOT_INSTRUCTIONS_PATH} updated`))
+    if (vscodeWiring && vscodeWiring.mcp.status !== 'refused') {
+      console.log(
+        chalk.dim('  VS Code:   ') +
+          chalk.dim(`.vscode/mcp.json ${vscodeWiring.mcp.status === 'written' ? 'written' : 'already up to date'}; keys in ${VSCODE_ENV_FILE} (0600, git-ignored)`),
+      )
+      console.log(chalk.dim('             Trust this folder in VS Code: Restricted Mode turns off Copilot\'s agent tools.'))
+    }
+  }
   console.log()
   console.log(chalk.bold('  You\'re ready.'))
   const editorNames = ['Claude Code']
   if (hasCursor) editorNames.push('Cursor')
+  if (hasVSCode) editorNames.push('VS Code')
   if (hasCodex)  editorNames.push('Codex')
   console.log(chalk.dim(`  Open ${editorNames.join(' / ')} and start a session.`))
   console.log(chalk.dim('  Session 2 will remember what happened in session 1.'))

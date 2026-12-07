@@ -237,6 +237,36 @@ describe('cloud install (thin client)', () => {
     assert.equal(savedId(), first)
   })
 
+  it('wires Copilot per repo: removes RoBrain from VS Code\'s user-level mcp.json instead of writing it', async () => {
+    resetStubModes()
+    const vscodeUser = join(fakeHome, '.config', 'Code', 'User')
+    mkdirSync(vscodeUser, { recursive: true })
+    const userMcp = join(vscodeUser, 'mcp.json')
+    // What 2.7.0–2.8.1 left behind, next to a server of the user's own.
+    writeFileSync(userMcp, JSON.stringify({
+      servers: {
+        'robrain-sensing': { command: 'node', args: ['/old/sensing.js'] },
+        github:            { type: 'http', url: 'https://api.githubcopilot.com/mcp/' },
+      },
+    }))
+
+    prompts.inject([new Error('unexpected prompt during cloud install')])
+    const lines: string[] = []
+    const originalLog = console.log
+    console.log = (...args: unknown[]) => { lines.push(args.join(' ')) }
+    try {
+      await installCommand({ token: 'test-token', editor: 'copilot', repoRoot: fakeRepo, skipInitProject: true })
+    } finally {
+      console.log = originalLog
+    }
+
+    const cfg = JSON.parse(readFileSync(userMcp, 'utf8')) as { servers: Record<string, unknown> }
+    assert.deepEqual(Object.keys(cfg.servers), ['github'])
+    assert.match(lines.join('\n'), /npx robrain init-project/)
+    assert.match(lines.join('\n'), /Removed RoBrain from VS Code's user-level mcp\.json \(it would override/)
+    rmSync(join(fakeHome, '.config'), { recursive: true, force: true })
+  })
+
   it('buildCloudMcpOptions is thin and keeps the provisioned provider for display only', () => {
     const opts = buildCloudMcpOptions(
       { ...provisioned, embeddingProvider: 'openai' },
