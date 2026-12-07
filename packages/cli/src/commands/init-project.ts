@@ -6,7 +6,8 @@
 // Reads: package.json, README, git log, CLAUDE.md, AGENTS.md
 // Writes: CLAUDE.md + AGENTS.md instructions, optional .cursor/rules/robrain.mdc,
 //         with VS Code: .github/copilot-instructions.md, and on cloud installs
-//         .vscode/mcp.json + .env.robrain (0600, git-ignored),
+//         .vscode/mcp.json (no keys: the servers read them from
+//         ~/.robrain/config.json through ~/.robrain/mcp/robrain-env.mjs),
 //         seeds 3-5 inferred decisions,
 //         triggers always-on summary generation.
 //
@@ -35,11 +36,11 @@ import {
 import type { RoBrainInstructionMode } from '../lib/editor.js'
 import { controlBundleReady } from '../lib/mcp-bundle.js'
 import {
-  buildVSCodeCloudEnv,
   wireVSCodeWorkspace,
   VSCODE_ENV_FILE,
   type VSCodeWorkspaceWiring,
 } from '../lib/vscode-workspace.js'
+import { ensureEnvPreload, envPreloadImportSpecifier } from '../lib/env-preload.js'
 
 const ROBRAIN_MCP_DIR = join(homedir(), '.robrain', 'mcp')
 
@@ -189,30 +190,26 @@ export async function initProjectCommand(opts: InitProjectOptions): Promise<void
   // ── VS Code + Copilot: this repo's MCP servers (cloud installs) ─
   // Per repo, not VS Code's user-level mcp.json: that file belongs to one VS
   // Code profile, registers RoBrain in every workspace of it, and overrides a
-  // repo's same-named entry (install removes RoBrain from it). Keys go in
-  // .env.robrain (0600, git-ignored), never in .vscode/mcp.json. Self-hosted
-  // installs keep their user-level wiring from `robrain install`.
+  // repo's same-named entry (install removes RoBrain from it). No keys and no
+  // envFile in .vscode/mcp.json: Copilot ignores envFile, and VS Code's
+  // "Migrate" copies a server's env into the repo's root .mcp.json. The
+  // servers get their URLs and keys from ~/.robrain/config.json through the
+  // robrain-env.mjs preload. Self-hosted installs keep their user-level wiring.
   let vscodeWiring: VSCodeWorkspaceWiring | null = null
   if (hasVSCode && isCloudInstall()) {
     const includeControl = controlBundleReady(ROBRAIN_MCP_DIR)
-    vscodeWiring = wireVSCodeWorkspace(
-      projectRoot,
-      {
-        sensingMcpPath: join(ROBRAIN_MCP_DIR, 'sensing', 'dist', 'index.js'),
-        controlMcpPath: join(ROBRAIN_MCP_DIR, 'control', 'dist', 'index.js'),
-        includeControl,
-      },
-      buildVSCodeCloudEnv({
-        perceptionUrl: config.perceptionUrl ?? '',
-        perceptionKey: config.perceptionKey ?? '',
-        planningUrl:   config.planningUrl,
-        planningKey:   config.planningKey,
-      }, includeControl),
-    )
+    ensureEnvPreload()
+    vscodeWiring = wireVSCodeWorkspace(projectRoot, {
+      sensingMcpPath: join(ROBRAIN_MCP_DIR, 'sensing', 'dist', 'index.js'),
+      controlMcpPath: join(ROBRAIN_MCP_DIR, 'control', 'dist', 'index.js'),
+      includeControl,
+      projectId: resolvedProjectId,
+    })
     if (vscodeWiring.mcp.status === 'refused') {
+      const sensing = join(ROBRAIN_MCP_DIR, 'sensing', 'dist', 'index.js')
       console.log(chalk.yellow(`  ⚠ ${vscodeWiring.mcp.path} left untouched: ${vscodeWiring.mcp.reason}.`))
-      console.log(chalk.dim(`    Remove its comments and re-run init-project (it then writes ${VSCODE_ENV_FILE} too), or add under "servers" yourself:`))
-      console.log(chalk.dim(`    "robrain-sensing": { "type": "stdio", "command": "node", "args": ["${join(ROBRAIN_MCP_DIR, 'sensing', 'dist', 'index.js')}"], "envFile": "\${workspaceFolder}/${VSCODE_ENV_FILE}" }`))
+      console.log(chalk.dim('    Remove its comments and re-run init-project, or add under "servers" yourself:'))
+      console.log(chalk.dim(`    "robrain-sensing": { "type": "stdio", "command": "node", "args": ["--import", "${envPreloadImportSpecifier()}", "${sensing}"], "env": { "ROBRAIN_MODE": "cloud", "ROBRAIN_PROJECT_ID": "${resolvedProjectId}" } }`))
     }
   }
 
@@ -270,11 +267,21 @@ export async function initProjectCommand(opts: InitProjectOptions): Promise<void
   if (hasVSCode) {
     console.log(chalk.dim('  Copilot:   ') + chalk.dim(`${COPILOT_INSTRUCTIONS_PATH} updated`))
     if (vscodeWiring && vscodeWiring.mcp.status !== 'refused') {
-      console.log(
-        chalk.dim('  VS Code:   ') +
-          chalk.dim(`.vscode/mcp.json ${vscodeWiring.mcp.status === 'written' ? 'written' : 'already up to date'}; keys in ${VSCODE_ENV_FILE} (0600, git-ignored)`),
-      )
-      console.log(chalk.dim('             Trust this folder in VS Code: Restricted Mode turns off Copilot\'s agent tools.'))
+      const { mcp, envFile, rootMcp } = vscodeWiring
+      const state = mcp.status === 'unchanged' ? 'already up to date'
+        : mcp.migrated ? 'migrated (no more envFile or keys in it)' : 'written'
+      console.log(chalk.dim('  VS Code:   ') + chalk.dim(`.vscode/mcp.json ${state}; keys stay in ~/.robrain/config.json`))
+      if (envFile === 'removed') {
+        console.log(chalk.dim(`             Removed ${VSCODE_ENV_FILE} (no longer used).`))
+      } else if (envFile === 'not-ours' || envFile === 'in-use') {
+        console.log(chalk.yellow(`             ⚠ ${VSCODE_ENV_FILE} left in place (${envFile === 'in-use' ? 'another server in .vscode/mcp.json uses it' : 'not written by RoBrain'}). RoBrain no longer reads it.`))
+      }
+      if (rootMcp?.status === 'removed') {
+        console.log(chalk.dim(`             Removed ${rootMcp.names.join(', ')} from .mcp.json${rootMcp.deletedFile ? ' (deleted the file: nothing else was in it)' : ''} — a copy VS Code's "Migrate" makes, with the keys inlined.`))
+      } else if (rootMcp?.status === 'unparseable') {
+        console.log(chalk.yellow('             ⚠ .mcp.json is not plain JSON — if it has robrain-* servers, remove them: Copilot would list each RoBrain tool twice.'))
+      }
+      console.log(chalk.dim('             Reload the VS Code window, and trust this folder: Restricted Mode turns off Copilot\'s agent tools.'))
     }
   }
   console.log()

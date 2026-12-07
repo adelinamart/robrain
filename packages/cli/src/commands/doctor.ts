@@ -19,7 +19,7 @@ import {
   roBrainAckRuleMissesConflict,
   COPILOT_INSTRUCTIONS_PATH,
 } from '../lib/editor.js'
-import { checkVSCodeWorkspace } from '../lib/vscode-workspace.js'
+import { checkVSCodeUserConfigs, checkVSCodeWorkspace, vscodeUserMcpPaths } from '../lib/vscode-workspace.js'
 import { gatherProjectInfo } from '../lib/project.js'
 
 const ROBRAIN_MCP_DIR = join(homedir(), '.robrain', 'mcp')
@@ -151,11 +151,15 @@ export async function doctorCommand(): Promise<void> {
     })
   }
 
-  // 3a — VS Code + Copilot in this repo: servers under "servers", keys file
-  // present and private, and not also registered user-level (duplicate tools).
+  // 3a — VS Code + Copilot in this repo: servers under "servers", no envFile
+  // and no keys in the file, and not also registered user-level in any VS
+  // Code profile or in the root .mcp.json (duplicate tools).
   const vscodeUserConfig = editors.find(e => e.editor === 'copilot')?.configPath ?? null
   if (vscodeUserConfig) {
-    const vscodeCheck = checkVSCodeWorkspace(cwd(), vscodeUserConfig)
+    const userPaths = vscodeUserMcpPaths(vscodeUserConfig)
+    const userEnvFile = checkVSCodeUserConfigs(userPaths)
+    if (userEnvFile) checks.push({ label: 'VS Code (Copilot) user-level', ...userEnvFile })
+    const vscodeCheck = checkVSCodeWorkspace(cwd(), userPaths)
     if (vscodeCheck) {
       checks.push({ label: 'VS Code (Copilot) wiring', ...vscodeCheck })
     } else if (isCloudInstall() && repoHasRoBrainBlock(cwd())) {
