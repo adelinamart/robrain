@@ -3,31 +3,47 @@
 // Per-repo VS Code (GitHub Copilot) wiring, written by `robrain init-project`
 // on cloud installs:
 //
-//   <repo>/.vscode/mcp.json   robrain-sensing (+ robrain-control) as stdio
-//                             servers under VS Code's `servers` key. Each
-//                             entry carries only non-secret env
-//                             (ROBRAIN_MODE, ROBRAIN_PROJECT_ID) and starts
-//                             node with `--import ~/.robrain/mcp/robrain-env.mjs`,
-//                             which fills the URLs and keys from
+//   <repo>/.mcp.json          robrain-sensing (+ robrain-control) as stdio
+//                             servers under `mcpServers`. Each entry carries
+//                             only non-secret env (ROBRAIN_MODE,
+//                             ROBRAIN_PROJECT_ID) and starts node with
+//                             `--import ~/.robrain/mcp/robrain-env.mjs`, which
+//                             fills the URLs and keys from
 //                             ~/.robrain/config.json (see env-preload.ts).
 //
-// No `envFile`: Copilot's agent harness ignores it, so the servers started
-// without their keys, and VS Code (1.149+) flagged each entry "Partially
-// supported … Environment files are not supported by the Copilot harness".
-// No keys in the file either: VS Code's own "Migrate" action copies a
-// server's env into the repo's root .mcp.json, which nothing git-ignores.
+// Why the root .mcp.json and not .vscode/mcp.json: VS Code 1.149+ treats the
+// root .mcp.json as native to Copilot's agent runtime, and marks every
+// .vscode/mcp.json server "Migration available" (it offers to move it to
+// .mcp.json). Releases 2.8.2–2.8.3 wrote .vscode/mcp.json; init-project now
+// moves RoBrain out of it, or Copilot would list each tool twice.
+//
+// No `envFile`: Copilot's agent runtime ignores it, so the servers started
+// without their keys, and VS Code flagged each entry "Partially supported".
+// No keys either: .mcp.json is a file teams commit.
+//
+// Claude Code reads the root .mcp.json too. `robrain install` gives Claude
+// Code's user-level RoBrain entries the same command and args, so Claude Code
+// sees one endpoint and reports no conflict between the two scopes. Claude
+// Code asks once before using a repo's .mcp.json servers; RoBrain leaves that
+// consent to the user (approval is by server name, so pre-approving would also
+// approve whatever a later commit puts under that name).
+//
+// The entries hold this machine's paths, so an untracked .mcp.json is added
+// to .git/info/exclude (see excludeRootMcpJsonFromGit).
 //
 // Why per repo and not VS Code's user-level mcp.json: the user-level file
 // belongs to one VS Code profile (each profile reads its own
 // User/profiles/<id>/mcp.json unless it shares MCP with Default), and it
-// registers RoBrain in every workspace of that profile. When both files
-// define a server with the same name, VS Code keeps the user-level one, so
+// registers RoBrain in every workspace of that profile. When both define a
+// server with the same name, VS Code keeps the user-level one, so
 // `robrain install` removes RoBrain from every profile's user-level file on
 // cloud installs (see removeRoBrainFromVSCodeUserConfigs).
 // ─────────────────────────────────────────────────────────────
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
-import { dirname, join } from 'path'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs'
+import { execFileSync } from 'child_process'
+import { homedir } from 'os'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { fileURLToPath } from 'url'
 import { isDeepStrictEqual } from 'util'
 import { ENV_PRELOAD_PATH, envPreloadImportSpecifier } from './env-preload.js'
@@ -63,7 +79,7 @@ function isPlainObject(value: unknown): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** The .vscode/mcp.json entry for one RoBrain server. Exported for doctor and tests. */
+/** The .mcp.json entry for one RoBrain server. Exported for doctor and tests. */
 export function roBrainWorkspaceEntry(script: string, opts: Pick<VSCodeWorkspaceServers, 'projectId' | 'envPreloadPath'>): JsonObject {
   return {
     type:    'stdio',
@@ -73,28 +89,31 @@ export function roBrainWorkspaceEntry(script: string, opts: Pick<VSCodeWorkspace
   }
 }
 
+/** Server-map keys a RoBrain entry may sit under: `mcpServers` (.mcp.json), `servers` (VS Code's format). */
+const SERVER_MAP_KEYS = ['mcpServers', 'servers'] as const
+
 /**
- * Pure merge: `existing` (a parsed .vscode/mcp.json) with RoBrain's servers
- * set under `servers`. Other servers, `inputs` and unknown keys stay. RoBrain
- * entries are replaced whole, which is also how an entry with `envFile` or
- * inline keys from an earlier release is migrated. RoBrain entries found
- * under `mcpServers` (a key VS Code ignores) are dropped, and the key with
- * them when nothing else is left in it.
+ * Pure merge: `existing` (a parsed root .mcp.json) with RoBrain's servers set
+ * under `mcpServers`. Other servers and unknown keys stay. RoBrain entries are
+ * replaced whole, which is also how an entry with `envFile` or inline keys
+ * (a copy VS Code's "Migrate" made) is migrated. RoBrain entries under a
+ * `servers` key (VS Code's format, not read from .mcp.json) are dropped, and
+ * the key with them when nothing else is left in it.
  */
-export function mergeRoBrainWorkspaceServers(existing: JsonObject, opts: VSCodeWorkspaceServers): JsonObject {
-  const servers: JsonObject = { ...(isPlainObject(existing.servers) ? existing.servers : {}) }
+export function mergeRoBrainRootServers(existing: JsonObject, opts: VSCodeWorkspaceServers): JsonObject {
+  const mcpServers: JsonObject = { ...(isPlainObject(existing.mcpServers) ? existing.mcpServers : {}) }
 
-  servers['robrain-sensing'] = roBrainWorkspaceEntry(opts.sensingMcpPath, opts)
-  if (opts.includeControl) servers['robrain-control'] = roBrainWorkspaceEntry(opts.controlMcpPath, opts)
-  else delete servers['robrain-control']
+  mcpServers['robrain-sensing'] = roBrainWorkspaceEntry(opts.sensingMcpPath, opts)
+  if (opts.includeControl) mcpServers['robrain-control'] = roBrainWorkspaceEntry(opts.controlMcpPath, opts)
+  else delete mcpServers['robrain-control']
 
-  const updated: JsonObject = { ...existing, servers }
+  const updated: JsonObject = { ...existing, mcpServers }
 
-  if (isPlainObject(existing.mcpServers)) {
-    const legacy: JsonObject = { ...existing.mcpServers }
-    for (const name of ROBRAIN_SERVER_NAMES) delete legacy[name]
-    if (Object.keys(legacy).length > 0) updated.mcpServers = legacy
-    else delete updated.mcpServers
+  if (isPlainObject(existing.servers)) {
+    const other: JsonObject = { ...existing.servers }
+    for (const name of ROBRAIN_SERVER_NAMES) delete other[name]
+    if (Object.keys(other).length > 0) updated.servers = other
+    else delete updated.servers
   }
 
   return updated
@@ -114,52 +133,105 @@ function entryNeedsMigration(entry: unknown): boolean {
   return SECRET_ENV_NAMES.some(k => k in env)
 }
 
-/**
- * Writes or merges `<projectRoot>/.vscode/mcp.json`. VS Code allows comments
- * in that file; JSON.parse does not, and rewriting would drop them, so a file
- * that isn't plain JSON is refused rather than rewritten.
- */
-export function writeVSCodeWorkspaceMcp(projectRoot: string, opts: VSCodeWorkspaceServers): WorkspaceMcpResult {
-  const path = join(projectRoot, '.vscode', 'mcp.json')
-
-  let existing: JsonObject = {}
-  let parsedExisting: JsonObject | null = null
-  if (existsSync(path)) {
-    const raw = readFileSync(path, 'utf8')
-    if (raw.trim() !== '') {
-      let parsed: unknown
-      try {
-        parsed = JSON.parse(raw)
-      } catch {
-        return { status: 'refused', path, reason: 'not plain JSON (comments or trailing commas?) — rewriting it would drop them' }
-      }
-      if (!isPlainObject(parsed)) {
-        return { status: 'refused', path, reason: 'top level is not a JSON object' }
-      }
-      if (parsed.servers !== undefined && !isPlainObject(parsed.servers)) {
-        return { status: 'refused', path, reason: '"servers" is not an object' }
-      }
-      existing = parsed
-      parsedExisting = parsed
-    }
+/** Parses an MCP config file; null when absent or empty, a reason string when not usable. */
+function readMcpConfig(path: string): { cfg: JsonObject | null } | { refused: string } {
+  if (!existsSync(path)) return { cfg: null }
+  const raw = readFileSync(path, 'utf8')
+  if (raw.trim() === '') return { cfg: null }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return { refused: 'not plain JSON (comments or trailing commas?) — rewriting it would drop them' }
   }
+  if (!isPlainObject(parsed)) return { refused: 'top level is not a JSON object' }
+  for (const key of SERVER_MAP_KEYS) {
+    if (parsed[key] !== undefined && !isPlainObject(parsed[key])) return { refused: `"${key}" is not an object` }
+  }
+  return { cfg: parsed }
+}
 
-  const before = isPlainObject(existing.servers) ? existing.servers : {}
-  const migrated = ROBRAIN_SERVER_NAMES.some(n => entryNeedsMigration(before[n]))
+/**
+ * Writes or merges `<projectRoot>/.mcp.json`. A file that isn't plain JSON
+ * is refused rather than rewritten (rewriting would drop its comments).
+ */
+export function writeRootMcpJson(projectRoot: string, opts: VSCodeWorkspaceServers): WorkspaceMcpResult {
+  const path = join(projectRoot, '.mcp.json')
+  const read = readMcpConfig(path)
+  if ('refused' in read) return { status: 'refused', path, reason: read.refused }
 
-  const updated = mergeRoBrainWorkspaceServers(existing, opts)
-  if (parsedExisting && isDeepStrictEqual(parsedExisting, updated)) {
+  const existing = read.cfg ?? {}
+  const migrated = SERVER_MAP_KEYS.some(key => {
+    const map = existing[key]
+    return isPlainObject(map) && ROBRAIN_SERVER_NAMES.some(n => entryNeedsMigration(map[n]))
+  })
+
+  const updated = mergeRoBrainRootServers(existing, opts)
+  if (read.cfg && isDeepStrictEqual(read.cfg, updated)) {
     return { status: 'unchanged', path, migrated: false }
   }
 
-  mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, JSON.stringify(updated, null, 2) + '\n', 'utf8')
   return { status: 'written', path, migrated }
 }
 
+export type McpFileCleanup =
+  | { status: 'removed'; path: string; deletedFile: boolean; names: string[] }
+  | { status: 'none' | 'missing'; path: string }
+  | { status: 'unparseable'; path: string }
+
+/**
+ * Removes robrain-* servers from one MCP config file (under `servers` and
+ * `mcpServers`). Other servers and keys stay. The file is deleted only when
+ * nothing is left but empty server maps and an empty `inputs` list.
+ */
+function removeRoBrainFromMcpFile(path: string): McpFileCleanup {
+  if (!existsSync(path)) return { status: 'missing', path }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return { status: 'unparseable', path }
+  }
+  if (!isPlainObject(parsed)) return { status: 'unparseable', path }
+
+  const names: string[] = []
+  const updated: JsonObject = { ...parsed }
+  for (const key of SERVER_MAP_KEYS) {
+    const map = parsed[key]
+    if (!isPlainObject(map)) continue
+    const next: JsonObject = { ...map }
+    for (const name of ROBRAIN_SERVER_NAMES) {
+      if (name in next) { delete next[name]; names.push(name) }
+    }
+    updated[key] = next
+  }
+  if (names.length === 0) return { status: 'none', path }
+
+  const leftover = Object.entries(updated).filter(([k, v]) => !(
+    ((k === 'mcpServers' || k === 'servers') && isPlainObject(v) && Object.keys(v).length === 0)
+    || (k === 'inputs' && Array.isArray(v) && v.length === 0)
+  ))
+  if (leftover.length === 0) {
+    rmSync(path)
+    return { status: 'removed', path, deletedFile: true, names }
+  }
+  writeFileSync(path, JSON.stringify(updated, null, 2) + '\n', 'utf8')
+  return { status: 'removed', path, deletedFile: false, names }
+}
+
+/**
+ * Removes robrain-* from `<projectRoot>/.vscode/mcp.json`, where releases
+ * 2.8.2–2.8.3 put them. Left there, VS Code would list each RoBrain tool twice
+ * and mark the copies "Migration available".
+ */
+export function removeRoBrainFromVSCodeWorkspaceMcp(projectRoot: string): McpFileCleanup {
+  return removeRoBrainFromMcpFile(join(projectRoot, '.vscode', 'mcp.json'))
+}
+
 /** True when any server in a parsed mcp.json points envFile at .env.robrain. */
 function referencesEnvFile(cfg: JsonObject): boolean {
-  for (const key of ['servers', 'mcpServers'] as const) {
+  for (const key of SERVER_MAP_KEYS) {
     const map = cfg[key]
     if (!isPlainObject(map)) continue
     for (const entry of Object.values(map)) {
@@ -173,22 +245,22 @@ export type EnvFileCleanup =
   | 'removed'
   /** No .env.robrain in the repo. */
   | 'absent'
-  /** Still referenced by a server in .vscode/mcp.json, or .vscode/mcp.json could not be read. */
+  /** Still referenced by a server in .vscode/mcp.json or .mcp.json, or one of them could not be read. */
   | 'in-use'
   /** The file was not written by RoBrain (no RoBrain header); left alone. */
   | 'not-ours'
 
 /**
- * Deletes `<projectRoot>/.env.robrain` (written by 2.8.2 builds before this
- * fix) once no server in .vscode/mcp.json uses it and it still starts with
- * the header RoBrain wrote. Its .gitignore line stays: harmless, and it keeps
- * a stray copy out of git.
+ * Deletes `<projectRoot>/.env.robrain` (written by pre-release 2.8.2 builds)
+ * once no server in .vscode/mcp.json or .mcp.json uses it and it still starts
+ * with the header RoBrain wrote. Its .gitignore line stays: harmless, and it
+ * keeps a stray copy out of git.
  */
 export function removeUnusedRoBrainEnvFile(projectRoot: string): EnvFileCleanup {
   const envPath = join(projectRoot, VSCODE_ENV_FILE)
   if (!existsSync(envPath)) return 'absent'
-  const mcp = join(projectRoot, '.vscode', 'mcp.json')
-  if (existsSync(mcp)) {
+  for (const mcp of [join(projectRoot, '.vscode', 'mcp.json'), join(projectRoot, '.mcp.json')]) {
+    if (!existsSync(mcp)) continue
     try {
       const parsed: unknown = JSON.parse(readFileSync(mcp, 'utf8'))
       if (!isPlainObject(parsed) || referencesEnvFile(parsed)) return 'in-use'
@@ -201,70 +273,20 @@ export function removeUnusedRoBrainEnvFile(projectRoot: string): EnvFileCleanup 
   return 'removed'
 }
 
-export type RootMcpCleanup =
-  | { status: 'removed'; path: string; deletedFile: boolean; names: string[] }
-  | { status: 'none' | 'missing'; path: string }
-  | { status: 'unparseable'; path: string }
-
-/**
- * Removes robrain-* servers from the repo's root `.mcp.json`. RoBrain never
- * writes that file, but VS Code's "Migrate" action (Customizations →
- * Migrations) moves .vscode/mcp.json servers there with their env inlined —
- * keys included, in a file nothing git-ignores — and VS Code then lists each
- * RoBrain tool twice. Other servers and keys stay; the file is deleted only
- * when nothing but an empty server map is left.
- */
-export function removeRoBrainFromRootMcpJson(projectRoot: string): RootMcpCleanup {
-  const path = join(projectRoot, '.mcp.json')
-  if (!existsSync(path)) return { status: 'missing', path }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(readFileSync(path, 'utf8'))
-  } catch {
-    return { status: 'unparseable', path }
-  }
-  if (!isPlainObject(parsed)) return { status: 'unparseable', path }
-
-  const names: string[] = []
-  const updated: JsonObject = { ...parsed }
-  for (const key of ['mcpServers', 'servers'] as const) {
-    const map = parsed[key]
-    if (!isPlainObject(map)) continue
-    const next: JsonObject = { ...map }
-    for (const name of ROBRAIN_SERVER_NAMES) {
-      if (name in next) { delete next[name]; names.push(name) }
-    }
-    updated[key] = next
-  }
-  if (names.length === 0) return { status: 'none', path }
-
-  const leftover = Object.entries(updated).filter(([k, v]) =>
-    !((k === 'mcpServers' || k === 'servers') && isPlainObject(v) && Object.keys(v).length === 0))
-  if (leftover.length === 0) {
-    rmSync(path)
-    return { status: 'removed', path, deletedFile: true, names }
-  }
-  writeFileSync(path, JSON.stringify(updated, null, 2) + '\n', 'utf8')
-  return { status: 'removed', path, deletedFile: false, names }
-}
-
 export interface VSCodeWorkspaceWiring {
-  mcp:      WorkspaceMcpResult
-  /** Not attempted when mcp.json was refused. */
-  envFile?: EnvFileCleanup
-  /** Not attempted when mcp.json was refused. */
-  rootMcp?: RootMcpCleanup
+  mcp:        WorkspaceMcpResult
+  /** RoBrain entries moved out of .vscode/mcp.json. Not attempted when .mcp.json was refused. */
+  vscodeMcp?: McpFileCleanup
+  /** Not attempted when .mcp.json was refused. */
+  envFile?:   EnvFileCleanup
 }
 
-/** init-project's VS Code step: .vscode/mcp.json, then retire .env.robrain and root .mcp.json copies. */
+/** init-project's VS Code step: root .mcp.json, then retire .vscode/mcp.json entries and .env.robrain. */
 export function wireVSCodeWorkspace(projectRoot: string, servers: VSCodeWorkspaceServers): VSCodeWorkspaceWiring {
-  const mcp = writeVSCodeWorkspaceMcp(projectRoot, servers)
+  const mcp = writeRootMcpJson(projectRoot, servers)
   if (mcp.status === 'refused') return { mcp }
-  return {
-    mcp,
-    envFile: removeUnusedRoBrainEnvFile(projectRoot),
-    rootMcp: removeRoBrainFromRootMcpJson(projectRoot),
-  }
+  const vscodeMcp = removeRoBrainFromVSCodeWorkspaceMcp(projectRoot)
+  return { mcp, vscodeMcp, envFile: removeUnusedRoBrainEnvFile(projectRoot) }
 }
 
 /**
@@ -354,41 +376,51 @@ function preloadPathOf(entry: JsonObject): string | null {
   }
 }
 
+/** A parsed JSON object file: null when absent, 'invalid' when not a plain JSON object. */
+function readJsonObject(path: string): JsonObject | null | 'invalid' {
+  if (!existsSync(path)) return null
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
+    return isPlainObject(parsed) ? parsed : 'invalid'
+  } catch {
+    return 'invalid'
+  }
+}
+
+/** One server map of a parsed config (empty when missing or not an object). */
+function mapOf(cfg: JsonObject | null | 'invalid', key: (typeof SERVER_MAP_KEYS)[number]): JsonObject {
+  return cfg && cfg !== 'invalid' && isPlainObject(cfg[key]) ? cfg[key] as JsonObject : {}
+}
+
+const hasRoBrain = (map: JsonObject): boolean => ROBRAIN_SERVER_NAMES.some(n => n in map)
+
 /**
- * Doctor check for the repo's VS Code wiring. Returns null when the repo has
- * no .vscode/mcp.json — the caller decides whether that matters.
+ * Doctor check for the repo's VS Code wiring. Returns null when neither the
+ * root .mcp.json nor .vscode/mcp.json mentions RoBrain — the caller decides
+ * whether that matters.
  * `userConfigPaths`: every VS Code user-level mcp.json (vscodeUserMcpPaths).
  */
 export function checkVSCodeWorkspace(projectRoot: string, userConfigPaths: string[] | string | null): VSCodeWorkspaceCheck | null {
-  const path = join(projectRoot, '.vscode', 'mcp.json')
-  if (!existsSync(path)) return null
+  const root = readJsonObject(join(projectRoot, '.mcp.json'))
+  const vscode = readJsonObject(join(projectRoot, '.vscode', 'mcp.json'))
+  const inVSCodeFile = hasRoBrain(mapOf(vscode, 'servers')) || hasRoBrain(mapOf(vscode, 'mcpServers'))
 
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(readFileSync(path, 'utf8'))
-  } catch {
+  if (root === 'invalid') {
     return {
       level:  'warn',
-      detail: '.vscode/mcp.json is not plain JSON (comments?) — could not check it',
-      hint:   'Make sure it has robrain-sensing under "servers"',
+      detail: '.mcp.json is not plain JSON (comments?) — could not check it',
+      hint:   'Make sure it has robrain-sensing under "mcpServers"',
     }
   }
-  const cfg = isPlainObject(parsed) ? parsed : {}
-  const servers = isPlainObject(cfg.servers) ? cfg.servers : {}
-  const legacy  = isPlainObject(cfg.mcpServers) ? cfg.mcpServers : {}
+  const servers = mapOf(root, 'mcpServers')
 
-  const sensing = servers['robrain-sensing']
-  if (!isPlainObject(sensing)) {
-    if ('robrain-sensing' in legacy) {
-      return {
-        level:  'fail',
-        detail: '.vscode/mcp.json has RoBrain under "mcpServers", which VS Code ignores',
-        hint:   'Run: npx robrain init-project (moves it under "servers")',
-      }
-    }
+  if (!isPlainObject(servers['robrain-sensing'])) {
+    if (!inVSCodeFile && !hasRoBrain(servers) && !hasRoBrain(mapOf(root, 'servers'))) return null
     return {
-      level:  'warn',
-      detail: '.vscode/mcp.json has no robrain-sensing server',
+      level:  inVSCodeFile ? 'fail' : 'warn',
+      detail: inVSCodeFile
+        ? 'RoBrain is wired in .vscode/mcp.json, which VS Code marks "Migration available" — RoBrain now uses the root .mcp.json'
+        : '.mcp.json has no robrain-sensing server under "mcpServers"',
       hint:   'Run: npx robrain init-project in this directory',
     }
   }
@@ -399,8 +431,8 @@ export function checkVSCodeWorkspace(projectRoot: string, userConfigPaths: strin
     if (entry.envFile !== undefined) {
       return {
         level:  'fail',
-        detail: `${name} in .vscode/mcp.json uses "envFile", which GitHub Copilot ignores — the server starts without its keys and VS Code marks it "Partially supported"`,
-        hint:   'Run: npx robrain init-project in this directory (migrates the entry and removes .env.robrain)',
+        detail: `${name} in .mcp.json uses "envFile", which GitHub Copilot ignores — the server starts without its keys`,
+        hint:   'Run: npx robrain init-project in this directory (rewrites the entry)',
       }
     }
     const env = isPlainObject(entry.env) ? entry.env : {}
@@ -408,7 +440,7 @@ export function checkVSCodeWorkspace(projectRoot: string, userConfigPaths: strin
     if (secret) {
       return {
         level:  'fail',
-        detail: `${name} in .vscode/mcp.json holds ${secret} — keys do not belong in a repo file`,
+        detail: `${name} in .mcp.json holds ${secret} — keys do not belong in a repo file`,
         hint:   'Run: npx robrain init-project in this directory (moves the keys out; they are read from ~/.robrain/config.json)',
       }
     }
@@ -422,20 +454,11 @@ export function checkVSCodeWorkspace(projectRoot: string, userConfigPaths: strin
     }
   }
 
-  const rootMcp = join(projectRoot, '.mcp.json')
-  if (existsSync(rootMcp)) {
-    try {
-      const root: unknown = JSON.parse(readFileSync(rootMcp, 'utf8'))
-      const maps = isPlainObject(root) ? [root.mcpServers, root.servers].filter(isPlainObject) : []
-      if (maps.some(m => ROBRAIN_SERVER_NAMES.some(n => n in m))) {
-        return {
-          level:  'warn',
-          detail: 'RoBrain is also in this repo\'s root .mcp.json (VS Code\'s "Migrate" puts it there, keys included) — Copilot lists each RoBrain tool twice',
-          hint:   'Run: npx robrain init-project in this directory (removes robrain-* from .mcp.json)',
-        }
-      }
-    } catch {
-      // Not ours to judge; VS Code reports its own parse errors.
+  if (inVSCodeFile) {
+    return {
+      level:  'warn',
+      detail: 'RoBrain is also in .vscode/mcp.json — Copilot lists each RoBrain tool twice, and VS Code marks those copies "Migration available"',
+      hint:   'Run: npx robrain init-project in this directory (removes robrain-* from .vscode/mcp.json)',
     }
   }
 
@@ -444,7 +467,7 @@ export function checkVSCodeWorkspace(projectRoot: string, userConfigPaths: strin
   if (shadowing.length > 0) {
     return {
       level:  'warn',
-      detail: `RoBrain is also in VS Code's user-level mcp.json (${shadowing.join(', ')}) — VS Code uses that entry and ignores this repo's`,
+      detail: `RoBrain is also in VS Code's user-level mcp.json (${shadowing.join(', ')}) — Copilot lists each RoBrain tool twice`,
       hint:   'Run: npx robrain install (removes it there), or delete robrain-* from those files',
     }
   }
@@ -457,7 +480,7 @@ export function checkVSCodeWorkspace(projectRoot: string, userConfigPaths: strin
     }
   }
 
-  return { level: 'pass', detail: `.vscode/mcp.json — ${present.join(', ')} (keys from ~/.robrain/config.json)` }
+  return { level: 'pass', detail: `.mcp.json — ${present.join(', ')} (keys from ~/.robrain/config.json)` }
 }
 
 /**
@@ -481,4 +504,91 @@ export function checkVSCodeUserConfigs(userConfigPaths: string[]): VSCodeWorkspa
     }
   }
   return null
+}
+
+// ── Claude Code: the same root .mcp.json ─────────────────────────
+
+export type GitExcludeResult =
+  /** Added this repo's .mcp.json to .git/info/exclude. */
+  | 'excluded'
+  /** Already excluded or ignored. */
+  | 'already'
+  /** git tracks .mcp.json: the team commits it, so it stays visible to git. */
+  | 'tracked'
+  /** Not a git repo, or git unavailable. */
+  | 'no-git'
+  /** A git repo, but the exclude file could not be written. */
+  | 'failed'
+
+/**
+ * Keeps an untracked root .mcp.json out of git, locally: RoBrain's entries
+ * hold this machine's paths (home directory, user name), which teammates
+ * should not receive. Uses the repo's info/exclude, which is never committed,
+ * so the repo's own .gitignore is untouched. When git already tracks .mcp.json
+ * the team shares that file on purpose; it is left alone and the caller warns.
+ *
+ * The pattern is anchored at the repo's top level, so it also covers a
+ * project inside a monorepo. git runs with fsmonitor off and a timeout, from
+ * outside the repo (`-C` points it at the repo).
+ */
+export function excludeRootMcpJsonFromGit(projectRoot: string): GitExcludeResult {
+  const git = (...args: string[]): string =>
+    execFileSync('git', ['-c', 'core.fsmonitor=false', '-C', projectRoot, ...args], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 10_000,
+      cwd: homedir(),
+    }).trim()
+  let topLevel: string
+  try {
+    topLevel = git('rev-parse', '--show-toplevel')
+  } catch {
+    return 'no-git'
+  }
+  const rel = relative(realpathSync(topLevel), realpathSync(projectRoot))
+  if (rel.startsWith('..') || isAbsolute(rel)) return 'no-git'
+  try {
+    git('ls-files', '--error-unmatch', '.mcp.json')
+    return 'tracked'
+  } catch {
+    // Not tracked: carry on.
+  }
+  try {
+    git('check-ignore', '-q', '.mcp.json')
+    return 'already'
+  } catch {
+    // Not ignored yet.
+  }
+  try {
+    const exclude = resolve(projectRoot, git('rev-parse', '--git-path', 'info/exclude'))
+    if (basename(exclude) !== 'exclude' || basename(dirname(exclude)) !== 'info') return 'failed'
+    // Leading-slash patterns are anchored at the top level; escape glob characters in folder names.
+    const pattern = '/' + [...rel.split(sep).filter(Boolean), '.mcp.json']
+      .map(part => part.replace(/[\\*?[\]!# ]/g, c => `\\${c}`))
+      .join('/')
+    mkdirSync(dirname(exclude), { recursive: true })
+    const current = existsSync(exclude) ? readFileSync(exclude, 'utf8') : ''
+    const nl = current === '' || current.endsWith('\n') ? '' : '\n'
+    writeFileSync(exclude, `${current}${nl}# RoBrain: .mcp.json holds this machine's paths\n${pattern}\n`, 'utf8')
+    return 'excluded'
+  } catch {
+    return 'failed'
+  }
+}
+
+/**
+ * RoBrain servers in Claude Code's user-level config (~/.claude.json) whose
+ * command and args differ from this repo's .mcp.json entries. Claude Code
+ * warns about a server "defined in multiple scopes with different endpoints";
+ * `robrain install` aligns them. Empty when they match or are absent.
+ */
+export function claudeCodeEndpointMismatches(claudeConfigPath: string, projectRoot: string): string[] {
+  const userServers = mapOf(readJsonObject(claudeConfigPath), 'mcpServers')
+  const rootServers = mapOf(readJsonObject(join(projectRoot, '.mcp.json')), 'mcpServers')
+  return ROBRAIN_SERVER_NAMES.filter(name => {
+    const u = userServers[name]
+    const r = rootServers[name]
+    if (!isPlainObject(u) || !isPlainObject(r)) return false
+    return u.command !== r.command || !isDeepStrictEqual(u.args ?? [], r.args ?? [])
+  })
 }

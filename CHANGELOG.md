@@ -3,11 +3,34 @@
 User-facing changes to the `robrain` CLI and its MCP servers. Release steps are
 in [docs/release.md](docs/release.md).
 
-## 2.8.3 — 2026-12-07
+## 2.8.4 — 2026-12-07
 
-GitHub Copilot in VS Code now gets RoBrain's project id and keys with no
-warning. This release includes everything prepared for 2.8.2, which was tagged
-but never published to npm.
+VS Code shows no warning at all on the RoBrain servers, and the repo has one
+MCP file that GitHub Copilot and Claude Code both read. 2.8.3 was tagged but
+never published to npm; its changes below ship in this release.
+
+- `init-project` writes RoBrain's servers to the repo's root `.mcp.json`
+  (under `mcpServers`), not `.vscode/mcp.json`. VS Code 1.149+ marks every
+  `.vscode/mcp.json` server **Migration available**; the root `.mcp.json` is
+  native to Copilot's agent runtime. Same keyless entries and preload as 2.8.3.
+- Re-running `init-project` moves RoBrain out of `.vscode/mcp.json` (and
+  deletes the file when nothing else is in it), so each tool is listed once.
+- Claude Code reads the same `.mcp.json`. `install` gives Claude Code's
+  user-level entries the same `node --import …/robrain-env.mjs` launch, so
+  Claude Code reports no "defined in multiple scopes" conflict. Claude Code
+  asks once per repo before using the servers; either answer works.
+- The entries hold this machine's paths, so when git doesn't track
+  `.mcp.json`, `init-project` adds it to `.git/info/exclude` (local only). If
+  git tracks it, `init-project` warns instead.
+- `doctor` fails on RoBrain wired only in `.vscode/mcp.json`, warns on a
+  leftover copy there, and warns when Claude Code's user-level entries launch
+  differently from the repo's.
+
+## 2.8.3 — 2026-12-07 (tagged, not published to npm)
+
+GitHub Copilot in VS Code gets RoBrain's project id and keys. This release
+includes everything prepared for 2.8.2, which was tagged but never published
+to npm.
 
 ### VS Code (GitHub Copilot)
 

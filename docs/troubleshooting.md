@@ -28,14 +28,20 @@ The developer needs two habits:
 
 Everything else — capture, extraction, storage, embedding — happens without you doing anything.
 
-### VS Code: RoBrain servers "Partially supported by Copilot", or each tool listed twice
+### VS Code: RoBrain servers "Partially supported", "Migration available", or each tool listed twice
 
-VS Code 1.149+ shows **Partially supported by Copilot … Environment files are
-not supported by the Copilot harness** on a `.vscode/mcp.json` entry that uses
-`envFile`. Pre-release 2.8.2 builds wrote RoBrain's servers that way, so they
-started without their keys. Each RoBrain tool listed twice usually means VS
-Code's **Migrate** action copied the servers into the repo's root `.mcp.json`,
-with the keys inlined. Upgrade, then fix each checkout:
+- **Partially supported by Copilot … Environment files are not supported**:
+  the entry uses `envFile`, which Copilot's agent runtime ignores, so the
+  server started without its keys (pre-release 2.8.2 builds).
+- **Migration available**: the entry is in `.vscode/mcp.json` (what 2.8.2 and
+  2.8.3 wrote). VS Code 1.149+ offers to move every server there to the repo's
+  root `.mcp.json`, the file Copilot's agent runtime reads natively.
+- **Each RoBrain tool listed twice**: RoBrain is in two places, for example
+  `.vscode/mcp.json` and the root `.mcp.json` (VS Code's **Migrate** action
+  copies it there, with any keys inlined), or a VS Code profile's user-level
+  `mcp.json`.
+
+Upgrade, then fix each checkout:
 
 ```bash
 npx robrain@latest install
@@ -43,9 +49,10 @@ npx robrain@latest init-project --project-id <id>
 npx robrain doctor
 ```
 
-`init-project` rewrites the entries without `envFile` or keys, deletes
-`.env.robrain`, and removes the root `.mcp.json` copies. Reload the VS Code
-window afterwards. Details and complete removal: [RoBrain in VS Code](vscode-copilot.md).
+`init-project` writes RoBrain to the root `.mcp.json` without `envFile` or
+keys, moves it out of `.vscode/mcp.json`, and deletes `.env.robrain`. Reload
+the VS Code window afterwards. Details and complete removal:
+[RoBrain in VS Code](vscode-copilot.md).
 
 ### When are decisions actually written? (what "closing a session" means)
 

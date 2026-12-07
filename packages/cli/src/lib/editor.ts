@@ -229,6 +229,13 @@ export interface McpWriteOptions {
   openaiHostBaseUrl?: string
   /** When false, drops robrain-control (OSS self-hosted — Control ships with Rory cloud only). Default true. */
   includeControl?: boolean
+  /**
+   * `--import` specifier of ~/.robrain/mcp/robrain-env.mjs. When set, Claude
+   * Code's entries start node with it, so they match the entries init-project
+   * writes into a repo's root .mcp.json (which Claude Code also reads): one
+   * command and args in both scopes, so Claude Code reports no conflict.
+   */
+  envPreloadImport?: string
   /** Absolute dir of materialized Codex hook scripts — when set, the Codex TOML block also wires lifecycle hooks. */
   codexHooksDir?: string
   /**
@@ -321,18 +328,20 @@ export function writeMcpConfig(configPath: string, opts: McpWriteOptions, editor
   const mcpServers = (existing[serversKey] as Record<string, unknown>) ?? {}
 
   const includeControl = opts.includeControl ?? true
+  const launch = (script: string): string[] =>
+    editor === 'claude-code' && opts.envPreloadImport ? ['--import', opts.envPreloadImport, script] : [script]
 
   // Add / overwrite sensing (always)
   mcpServers['robrain-sensing'] = {
     command: 'node',
-    args:    [opts.sensingMcpPath],
+    args:    launch(opts.sensingMcpPath),
     env:     buildSensingMcpEnv(opts),
   }
 
   if (includeControl) {
     mcpServers['robrain-control'] = {
       command: 'node',
-      args:    [opts.controlMcpPath],
+      args:    launch(opts.controlMcpPath),
       env: {
         PLANNING_API_URL:   opts.planningUrl,
         PLANNING_API_KEY:   opts.planningKey,
