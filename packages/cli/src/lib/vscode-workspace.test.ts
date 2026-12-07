@@ -5,10 +5,10 @@ import { execFileSync } from 'child_process'
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  approveRoBrainForClaudeCode,
   checkVSCodeUserConfigs,
   checkVSCodeWorkspace,
   claudeCodeEndpointMismatches,
+  excludeRootMcpJsonFromGit,
   mergeRoBrainRootServers,
   removeRoBrainFromVSCodeUserConfig,
   removeRoBrainFromVSCodeUserConfigs,
@@ -213,20 +213,23 @@ describe('migration from .vscode/mcp.json (2.8.2–2.8.3)', () => {
 })
 
 describe('Claude Code and the shared .mcp.json', () => {
-  it('approves the RoBrain servers in .claude/settings.local.json, keeps other settings, once', () => withTmp(dir => {
-    mkdirSync(join(dir, '.claude'))
-    const p = join(dir, '.claude', 'settings.local.json')
-    writeFileSync(p, JSON.stringify({ permissions: { allow: ['Bash(ls)'] }, enabledMcpjsonServers: ['github'] }))
-    assert.equal(approveRoBrainForClaudeCode(dir, true), 'written')
-    assert.deepEqual(readJson(p), { permissions: { allow: ['Bash(ls)'] }, enabledMcpjsonServers: ['github', 'robrain-sensing', 'robrain-control'] })
-    assert.equal(approveRoBrainForClaudeCode(dir, true), 'unchanged')
-  }))
+  it('keeps an untracked .mcp.json out of git via .git/info/exclude, once, and leaves a tracked one alone', () => withTmp(dir => {
+    const git = (...args: string[]) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' })
+    assert.equal(excludeRootMcpJsonFromGit(dir), 'no-git')
+    git('init', '-q')
+    writeRootMcpJson(dir, serversIn(dir))
+    assert.equal(excludeRootMcpJsonFromGit(dir), 'excluded')
+    assert.match(readFileSync(join(dir, '.git', 'info', 'exclude'), 'utf8'), /^\/\.mcp\.json$/m)
+    assert.equal(git('status', '--porcelain', '--', '.mcp.json'), '')
+    assert.equal(excludeRootMcpJsonFromGit(dir), 'already')
+    assert.equal(existsSync(join(dir, '.gitignore')), false)
 
-  it('creates the settings file when missing, and leaves an unparseable one alone', () => withTmp(dir => {
-    assert.equal(approveRoBrainForClaudeCode(dir, false), 'written')
-    assert.deepEqual(readJson(join(dir, '.claude', 'settings.local.json')), { enabledMcpjsonServers: ['robrain-sensing'] })
-    writeFileSync(join(dir, '.claude', 'settings.local.json'), '{ // x\n}')
-    assert.equal(approveRoBrainForClaudeCode(dir, false), 'unparseable')
+    const tracked = join(dir, 'tracked')
+    mkdirSync(tracked)
+    execFileSync('git', ['-C', tracked, 'init', '-q'])
+    writeFileSync(join(tracked, '.mcp.json'), '{}')
+    execFileSync('git', ['-C', tracked, 'add', '.mcp.json'])
+    assert.equal(excludeRootMcpJsonFromGit(tracked), 'tracked')
   }))
 
   it('flags Claude Code user-level entries that launch differently from .mcp.json', () => withTmp(dir => {

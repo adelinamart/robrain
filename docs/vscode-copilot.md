@@ -28,7 +28,6 @@ per profile.
 | `~/.robrain/mcp/robrain-env.mjs` | `install`, `init-project` | A small preload. It fills the URLs and keys from `config.json` into the server's environment when the environment doesn't set them. It holds no secrets |
 | `<repo>/.mcp.json` | `init-project` | `robrain-sensing` and `robrain-control` under `mcpServers`, with only `ROBRAIN_MODE` and `ROBRAIN_PROJECT_ID` in `env`. Read by GitHub Copilot and by Claude Code |
 | `<repo>/.github/copilot-instructions.md` | `init-project` | The RoBrain block: session start with the project id, and the rule to stop and ask on results that start with `⚠ ACKNOWLEDGEMENT REQUIRED` or `⚠ CONFLICT` |
-| `<repo>/.claude/settings.local.json` | `init-project` | `enabledMcpjsonServers`, so Claude Code uses the `.mcp.json` servers without asking |
 
 A server entry looks like this:
 
@@ -41,9 +40,16 @@ A server entry looks like this:
 }
 ```
 
-`.mcp.json` has no keys, so committing it leaks nothing. It does hold absolute
-paths under your home directory, so if your team commits `.mcp.json`, let each
-developer run `init-project` rather than sharing their RoBrain entries.
+`.mcp.json` has no keys. It does hold absolute paths under your home
+directory, so when git doesn't already track `.mcp.json`, `init-project` adds
+it to `.git/info/exclude` (local to your clone; `.gitignore` is untouched). If
+your team commits `.mcp.json`, `init-project` warns instead: let each developer
+run `init-project` rather than committing their RoBrain entries.
+
+Claude Code asks once per repo before it uses servers from `.mcp.json`. Either
+answer works: `install` gives Claude Code's user-level entries the same
+launch. RoBrain doesn't pre-approve them, because approval is by server name
+and would also cover whatever a later commit puts under that name.
 
 ### Why the root `.mcp.json`
 
@@ -104,9 +110,9 @@ rm -f .env.robrain
 If `.mcp.json` is left with an empty `mcpServers` and RoBrain created it,
 delete it (`rm .mcp.json`). In `.github/copilot-instructions.md`, delete
 everything from `<!-- robrain -->` to `<!-- /robrain -->`. Do the same in
-`CLAUDE.md` and `AGENTS.md`, delete `.cursor/rules/robrain.mdc`, and remove
-`robrain-*` from `enabledMcpjsonServers` in `.claude/settings.local.json`, if
-you also want those clean. When the repo had no RoBrain files to begin with,
+`CLAUDE.md` and `AGENTS.md`, and delete `.cursor/rules/robrain.mdc`, if you
+also want those clean. Remove the `/.mcp.json` line RoBrain added to
+`.git/info/exclude` if you want git to see `.mcp.json` again. When the repo had no RoBrain files to begin with,
 `git checkout -- <file>` / `git clean` does the same.
 
 ```bash

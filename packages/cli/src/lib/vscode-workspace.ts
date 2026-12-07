@@ -23,7 +23,13 @@
 //
 // Claude Code reads the root .mcp.json too. `robrain install` gives Claude
 // Code's user-level RoBrain entries the same command and args, so Claude Code
-// sees one endpoint and reports no conflict between the two scopes.
+// sees one endpoint and reports no conflict between the two scopes. Claude
+// Code asks once before using a repo's .mcp.json servers; RoBrain leaves that
+// consent to the user (approval is by server name, so pre-approving would also
+// approve whatever a later commit puts under that name).
+//
+// The entries hold this machine's paths, so an untracked .mcp.json is added
+// to .git/info/exclude (see excludeRootMcpJsonFromGit).
 //
 // Why per repo and not VS Code's user-level mcp.json: the user-level file
 // belongs to one VS Code profile (each profile reads its own
@@ -35,7 +41,8 @@
 // ─────────────────────────────────────────────────────────────
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
-import { dirname, join } from 'path'
+import { execFileSync } from 'child_process'
+import { dirname, join, resolve } from 'path'
 import { fileURLToPath } from 'url'
 import { isDeepStrictEqual } from 'util'
 import { ENV_PRELOAD_PATH, envPreloadImportSpecifier } from './env-preload.js'
@@ -500,37 +507,53 @@ export function checkVSCodeUserConfigs(userConfigPaths: string[]): VSCodeWorkspa
 
 // ── Claude Code: the same root .mcp.json ─────────────────────────
 
-export type ClaudeApproval = 'written' | 'unchanged' | 'unparseable'
+export type GitExcludeResult =
+  /** Added `/.mcp.json` to the repo's .git/info/exclude. */
+  | 'excluded'
+  /** Already excluded or ignored. */
+  | 'already'
+  /** git tracks .mcp.json: the team commits it, so it stays visible to git. */
+  | 'tracked'
+  /** Not a git repo, or git unavailable. */
+  | 'no-git'
 
 /**
- * Marks the repo's RoBrain servers in .mcp.json as approved for Claude Code
- * (`enabledMcpjsonServers` in `.claude/settings.local.json`, the per-developer
- * settings file), so Claude Code doesn't stop the first session to ask about
- * servers init-project wrote itself. Other settings stay.
+ * Keeps an untracked root .mcp.json out of git, locally: RoBrain's entries
+ * hold this machine's paths (home directory, user name), which teammates
+ * should not receive. Uses .git/info/exclude, which is never committed, so the
+ * repo's own .gitignore is untouched. When git already tracks .mcp.json the
+ * team shares that file on purpose; it is left alone and the caller warns.
  */
-export function approveRoBrainForClaudeCode(projectRoot: string, includeControl: boolean): ClaudeApproval {
-  const path = join(projectRoot, '.claude', 'settings.local.json')
-  let settings: JsonObject = {}
-  if (existsSync(path)) {
-    const raw = readFileSync(path, 'utf8')
-    if (raw.trim() !== '') {
-      try {
-        const parsed: unknown = JSON.parse(raw)
-        if (!isPlainObject(parsed)) return 'unparseable'
-        settings = parsed
-      } catch {
-        return 'unparseable'
-      }
-    }
+export function excludeRootMcpJsonFromGit(projectRoot: string): GitExcludeResult {
+  const git = (...args: string[]): string =>
+    execFileSync('git', ['-C', projectRoot, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  try {
+    git('rev-parse', '--git-dir')
+  } catch {
+    return 'no-git'
   }
-  const current = Array.isArray(settings.enabledMcpjsonServers) ? settings.enabledMcpjsonServers.filter((v): v is string => typeof v === 'string') : []
-  const wanted = includeControl ? [...ROBRAIN_SERVER_NAMES] : ['robrain-sensing']
-  const missing = wanted.filter(n => !current.includes(n))
-  if (missing.length === 0 && Array.isArray(settings.enabledMcpjsonServers)) return 'unchanged'
-  const updated = { ...settings, enabledMcpjsonServers: [...current, ...missing] }
-  mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, JSON.stringify(updated, null, 2) + '\n', 'utf8')
-  return 'written'
+  try {
+    git('ls-files', '--error-unmatch', '.mcp.json')
+    return 'tracked'
+  } catch {
+    // Not tracked: carry on.
+  }
+  try {
+    git('check-ignore', '-q', '.mcp.json')
+    return 'already'
+  } catch {
+    // Not ignored yet.
+  }
+  try {
+    const exclude = resolve(projectRoot, git('rev-parse', '--git-path', 'info/exclude'))
+    mkdirSync(dirname(exclude), { recursive: true })
+    const current = existsSync(exclude) ? readFileSync(exclude, 'utf8') : ''
+    const sep = current === '' || current.endsWith('\n') ? '' : '\n'
+    writeFileSync(exclude, `${current}${sep}# RoBrain: .mcp.json holds this machine's paths\n/.mcp.json\n`, 'utf8')
+    return 'excluded'
+  } catch {
+    return 'no-git'
+  }
 }
 
 /**

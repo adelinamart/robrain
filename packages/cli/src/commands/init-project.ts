@@ -37,11 +37,11 @@ import {
 import type { RoBrainInstructionMode } from '../lib/editor.js'
 import { controlBundleReady } from '../lib/mcp-bundle.js'
 import {
-  approveRoBrainForClaudeCode,
   claudeCodeEndpointMismatches,
+  excludeRootMcpJsonFromGit,
   wireVSCodeWorkspace,
   VSCODE_ENV_FILE,
-  type ClaudeApproval,
+  type GitExcludeResult,
   type VSCodeWorkspaceWiring,
 } from '../lib/vscode-workspace.js'
 import { ensureEnvPreload, envPreloadImportSpecifier } from '../lib/env-preload.js'
@@ -201,7 +201,7 @@ export async function initProjectCommand(opts: InitProjectOptions): Promise<void
   // from ~/.robrain/config.json through the robrain-env.mjs preload.
   // Self-hosted installs keep their user-level wiring.
   let vscodeWiring: VSCodeWorkspaceWiring | null = null
-  let claudeApproval: ClaudeApproval | null = null
+  let gitExclude: GitExcludeResult | null = null
   let claudeMismatch: string[] = []
   if (hasVSCode && isCloudInstall()) {
     const includeControl = controlBundleReady(ROBRAIN_MCP_DIR)
@@ -218,9 +218,10 @@ export async function initProjectCommand(opts: InitProjectOptions): Promise<void
       console.log(chalk.dim('    Remove its comments and re-run init-project, or add under "mcpServers" yourself:'))
       console.log(chalk.dim(`    "robrain-sensing": { "type": "stdio", "command": "node", "args": ["--import", "${envPreloadImportSpecifier()}", "${sensing}"], "env": { "ROBRAIN_MODE": "cloud", "ROBRAIN_PROJECT_ID": "${resolvedProjectId}" } }`))
     } else {
-      // Claude Code reads the same .mcp.json: approve the servers we just wrote
-      // so it doesn't ask, and check its user-level entries launch the same way.
-      claudeApproval = approveRoBrainForClaudeCode(projectRoot, includeControl)
+      // The entries hold this machine's paths: keep an untracked .mcp.json out
+      // of git. Claude Code reads the same file: check its user-level entries
+      // launch the same way (it asks the user once before using the servers).
+      gitExclude = excludeRootMcpJsonFromGit(projectRoot)
       claudeMismatch = claudeCodeEndpointMismatches(join(homedir(), '.claude.json'), projectRoot)
     }
   }
@@ -293,11 +294,12 @@ export async function initProjectCommand(opts: InitProjectOptions): Promise<void
       } else if (envFile === 'not-ours' || envFile === 'in-use') {
         console.log(chalk.yellow(`             ⚠ ${VSCODE_ENV_FILE} left in place (${envFile === 'in-use' ? 'another server in .vscode/mcp.json uses it' : 'not written by RoBrain'}). RoBrain no longer reads it.`))
       }
-      if (claudeApproval === 'written') {
-        console.log(chalk.dim('             .claude/settings.local.json: Claude Code uses these servers without asking.'))
-      } else if (claudeApproval === 'unparseable') {
-        console.log(chalk.yellow('             ⚠ .claude/settings.local.json is not valid JSON — Claude Code will ask once before using the .mcp.json servers.'))
+      if (gitExclude === 'excluded') {
+        console.log(chalk.dim('             Added .mcp.json to .git/info/exclude (it holds this machine\'s paths; local only, .gitignore untouched).'))
+      } else if (gitExclude === 'tracked') {
+        console.log(chalk.yellow('             ⚠ git tracks .mcp.json — RoBrain\'s entries hold this machine\'s paths; don\'t commit them (each developer runs init-project).'))
       }
+      console.log(chalk.dim('             Claude Code asks once before using the .mcp.json servers — either answer works.'))
       if (claudeMismatch.length > 0) {
         console.log(chalk.yellow(`             ⚠ Claude Code's user-level ${claudeMismatch.join(', ')} start differently — run npx robrain install so both match (Claude Code warns otherwise).`))
       }

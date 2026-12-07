@@ -15,11 +15,13 @@ never published to npm; its changes below ship in this release.
   native to Copilot's agent runtime. Same keyless entries and preload as 2.8.3.
 - Re-running `init-project` moves RoBrain out of `.vscode/mcp.json` (and
   deletes the file when nothing else is in it), so each tool is listed once.
-- Claude Code reads the same `.mcp.json`. `init-project` approves the RoBrain
-  servers in `.claude/settings.local.json` (`enabledMcpjsonServers`) so Claude
-  Code doesn't ask, and `install` gives Claude Code's user-level entries the
-  same `node --import …/robrain-env.mjs` launch, so Claude Code reports no
-  "defined in multiple scopes" conflict.
+- Claude Code reads the same `.mcp.json`. `install` gives Claude Code's
+  user-level entries the same `node --import …/robrain-env.mjs` launch, so
+  Claude Code reports no "defined in multiple scopes" conflict. Claude Code
+  asks once per repo before using the servers; either answer works.
+- The entries hold this machine's paths, so when git doesn't track
+  `.mcp.json`, `init-project` adds it to `.git/info/exclude` (local only). If
+  git tracks it, `init-project` warns instead.
 - `doctor` fails on RoBrain wired only in `.vscode/mcp.json`, warns on a
   leftover copy there, and warns when Claude Code's user-level entries launch
   differently from the repo's.
