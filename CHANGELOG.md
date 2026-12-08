@@ -3,6 +3,14 @@
 User-facing changes to the `robrain` CLI and its MCP servers. Release steps are
 in [docs/release.md](docs/release.md).
 
+## 2.8.6 — 2026-12-08
+
+- `init-project` seeds the inferred warm-start decisions again. The model
+  wraps its JSON answer in a ```json fence, which the parser rejected, so
+  every run reported "no decisions inferred" since the warm start was added.
+  Seeding stays best-effort: anything unparseable still yields no seeds and
+  memory builds from sessions.
+
 ## 2.8.5 — 2026-12-08
 
 Fixes to `doctor` and `install` after the 2.8.4 move to the root `.mcp.json`,
