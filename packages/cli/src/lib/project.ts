@@ -127,6 +127,33 @@ export function buildInitContext(info: ProjectInfo): string {
   return parts.join('\n\n')
 }
 
+export interface InferredDecision {
+  decision: string
+  rationale: string | null
+  rejected: unknown[]
+  confidence: number
+}
+
+/**
+ * Parse the model's warm-start answer. The prompt asks for bare JSON, but
+ * Claude models routinely wrap it in a ```json fence; a bare JSON.parse then
+ * failed silently and init-project seeded nothing. Anything that is not a JSON
+ * array of objects yields [] — seeding is best-effort and must never throw.
+ */
+export function parseInferredDecisions(text: string): InferredDecision[] {
+  const body = text.trim().replace(/^```[a-z]*\s*/i, '').replace(/\s*```\s*$/, '').trim()
+  try {
+    const parsed: unknown = JSON.parse(body)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((d): d is InferredDecision =>
+      typeof d === 'object' && d !== null
+      && typeof (d as InferredDecision).decision === 'string'
+      && typeof (d as InferredDecision).confidence === 'number')
+  } catch {
+    return []
+  }
+}
+
 /** Minimum confidence for inferred init decisions — must match Perception OSS gate (THRESHOLDS.DECISION_CONFIDENCE_MIN). */
 const INIT_DECISION_MIN_CONFIDENCE = 0.6
 
@@ -192,17 +219,7 @@ No explanation outside the JSON.`,
     const data = await resp.json() as { content: Array<{ type: string; text: string }> }
     const text = data.content.find(c => c.type === 'text')?.text ?? '[]'
 
-    let decisions: Array<{
-      decision: string
-      rationale: string | null
-      rejected: unknown[]
-      confidence: number
-    }> = []
-
-    try {
-      decisions = JSON.parse(text.trim())
-      if (!Array.isArray(decisions)) decisions = []
-    } catch { decisions = [] }
+    const decisions = parseInferredDecisions(text)
 
     // 3. Seed inferred decisions (sessions rows are created inside POST /signals; stub signal removed — it was discarded by the confidence gate)
     const sessionId = `init-${info.id}-${Date.now()}`
