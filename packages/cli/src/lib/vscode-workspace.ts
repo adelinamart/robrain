@@ -357,6 +357,14 @@ export function vscodeConfigHasRoBrain(configPath: string | null): boolean {
   }
 }
 
+/**
+ * True when a repo's root .mcp.json defines a RoBrain server under
+ * `mcpServers` — the file init-project writes for Copilot and Claude Code.
+ */
+export function rootMcpJsonHasRoBrain(projectRoot: string): boolean {
+  return hasRoBrain(mapOf(readJsonObject(join(projectRoot, '.mcp.json')), 'mcpServers'))
+}
+
 export interface VSCodeWorkspaceCheck {
   level:   'pass' | 'warn' | 'fail'
   detail:  string

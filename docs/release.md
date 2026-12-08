@@ -46,6 +46,7 @@ Emergency bypass (avoid unless you know why): `ROBRAIN_SKIP_RELEASE_GUARD=1`.
 | `plugins/claude-code/.claude-plugin/plugin.json` | `"version"` |
 | `server.json` | top-level `version` **and** `packages[0].version` |
 | `Dockerfile` (root, Glama introspection) | `pnpm add -g robrain@X.Y.Z` pin |
+| `CHANGELOG.md` | new `## X.Y.Z — date` section at the top; note any tagged-but-unpublished versions it folds in |
 
 **Not in the lockstep bump:** `@robrain/eve` (`packages/eve`) uses its own
 **0.x** line. Bump and publish it only when the eve provider changes — see
@@ -128,10 +129,11 @@ GHCR guard.
 
 Preflight — confirm the shared tarball has `dist/*` (no `*.test.js`, no
 `*.map`), `schema.sql`, `README.md`, `LICENSE`, and `package.json`, and nothing
-else:
+else, and that the CLI tarball is likewise free of `*.test.js` / `*.map`:
 
 ```bash
 pnpm --filter @robrain/shared exec npm pack --dry-run
+pnpm --filter robrain exec npm pack --dry-run
 ```
 
 Then from repo root. Log in first, every release: the npm session has usually
@@ -158,14 +160,20 @@ breaking the lockstep invariant. So `publish:npm` builds the CLI and runs
 again in `prepublishOnly`; the second run is a cheap no-op re-check.
 `ROBRAIN_SKIP_RELEASE_GUARD=1` still bypasses both.
 
-**`prepack` cleans `dist/` first.** `tsc` never removes stale output, so the
-tsconfig test exclusion alone would leave previously-compiled `*.test.js` in a
-release machine's `dist/` and ship them. Both `prepack` (npm tarball) and
-`prepare` (git-path installs) run `rm -rf dist && tsc -p tsconfig.publish.json`:
-the clean makes the exclusion real, and `tsconfig.publish.json` turns off
+**`prepack` cleans `dist/` first** — in both `@robrain/shared` and the `robrain`
+CLI. `tsc` never removes stale output, so a tsconfig test exclusion alone would
+leave previously-compiled `*.test.js` in a release machine's `dist/` and ship
+them. `prepack` (npm tarball; shared also runs it as `prepare` for git-path
+installs) runs `rm -rf dist && tsc -p tsconfig.publish.json`: the clean makes
+the exclusion real, and each package's `tsconfig.publish.json` turns off
 `sourceMap` / `declarationMap` so no `.js.map` / `.d.ts.map` ships pointing at a
 `../src` the tarball does not contain. Plain `build` uses `tsconfig.json` and
-keeps maps, so local dev is unaffected.
+keeps maps, so local dev is unaffected. The CLI excludes its tests in
+`tsconfig.publish.json` rather than `tsconfig.json` because its `pnpm test`
+runs `node --test` against the compiled `dist/**/*.test.js`, so the plain
+`build` must keep emitting them. npm runs `prepack` after `prepublishOnly`, so
+the release guard and the vendor scripts still see the full build and only the
+tarball gets the clean rebuild.
 
 Smoke:
 

@@ -344,7 +344,7 @@ export async function installCommand(opts: InstallOptions): Promise<void> {
     // Display only (status) — the thin client never embeds locally.
     ...(provisioned.embeddingProvider ? { embeddingProvider: provisioned.embeddingProvider } : {}),
     installedAt:       new Date().toISOString(),
-    version:           '2.8.4',
+    version:           '2.8.5',
     installId,
   })
 
@@ -358,10 +358,10 @@ export async function installCommand(opts: InstallOptions): Promise<void> {
   console.log(chalk.dim('  Cloud thin client: classification runs server-side — no local API keys needed.'))
   if (editorsToConfig.some(e => e.editor === 'copilot')) {
     console.log(chalk.dim('  GitHub Copilot (VS Code) is wired per repo: ') + chalk.cyan('npx robrain init-project')
-      + chalk.dim(' in each repo writes .vscode/mcp.json.'))
+      + chalk.dim(' in each repo writes the root .mcp.json (read by Copilot and Claude Code).'))
     for (const { path, result } of vscodeCleanup) {
       if (result === 'removed') {
-        console.log(chalk.dim(`  Removed RoBrain from VS Code's user-level ${path} (it would override each repo's .vscode/mcp.json).`))
+        console.log(chalk.dim(`  Removed RoBrain from VS Code's user-level ${path} (it would override each repo's .mcp.json).`))
       } else if (result === 'unparseable') {
         console.log(chalk.yellow(`  ⚠ ${path} is not plain JSON — left untouched. Remove any robrain-* servers from it by hand.`))
       }
@@ -565,7 +565,7 @@ async function installSelfHosted(opts: InstallOptions): Promise<void> {
     ...(perceptionKey ? { perceptionKey } : {}),
     embeddingProvider: provider,
     installedAt:       new Date().toISOString(),
-    version:           '2.8.4',
+    version:           '2.8.5',
     selfHosted:        true,
   })
 

@@ -1,0 +1,14 @@
+{
+  // Build config for the npm tarball (`prepack`). Tests are excluded here rather
+  // than in tsconfig.json because `pnpm test` runs node --test against the
+  // compiled dist/**/*.test.js, so the plain `build` must keep emitting them.
+  // Maps are off because `files` does not ship `src/`, so published `.js.map` /
+  // `.d.ts.map` would point at a `../src` that isn't in the tarball. Local dev
+  // uses `build` (plain tsconfig.json), which keeps tests and maps.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "sourceMap": false,
+    "declarationMap": false
+  },
+  "exclude": ["src/**/*.test.ts"]
+}
