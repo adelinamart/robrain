@@ -3,6 +3,21 @@
 User-facing changes to the `robrain` CLI and its MCP servers. Release steps are
 in [docs/release.md](docs/release.md).
 
+## 2.8.5 — 2026-12-08
+
+Fixes to `doctor` and `install` after the 2.8.4 move to the root `.mcp.json`,
+plus a smaller `robrain` npm tarball. 2.8.4 was tagged but never published to
+npm; its changes below ship in this release.
+
+- `doctor`'s "Editor wiring" check now counts GitHub Copilot as wired when the
+  repo's root `.mcp.json` has RoBrain. Before, a cloud install with only VS
+  Code failed the check with a hint to re-run `install`, which cannot help.
+- `install`'s summary says `init-project` writes the root `.mcp.json`, not
+  `.vscode/mcp.json`.
+- The `robrain` tarball no longer ships compiled tests or source maps
+  (`prepack` rebuilds `dist/` from `tsconfig.publish.json`, as
+  `@robrain/shared` already did). Local `build` and `test` are unchanged.
+
 ## 2.8.4 — 2026-12-07
 
 VS Code shows no warning at all on the RoBrain servers, and the repo has one

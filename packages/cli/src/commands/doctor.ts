@@ -19,7 +19,13 @@ import {
   roBrainAckRuleMissesConflict,
   COPILOT_INSTRUCTIONS_PATH,
 } from '../lib/editor.js'
-import { checkVSCodeUserConfigs, checkVSCodeWorkspace, claudeCodeEndpointMismatches, vscodeUserMcpPaths } from '../lib/vscode-workspace.js'
+import {
+  checkVSCodeUserConfigs,
+  checkVSCodeWorkspace,
+  claudeCodeEndpointMismatches,
+  rootMcpJsonHasRoBrain,
+  vscodeUserMcpPaths,
+} from '../lib/vscode-workspace.js'
 import { gatherProjectInfo } from '../lib/project.js'
 
 const ROBRAIN_MCP_DIR = join(homedir(), '.robrain', 'mcp')
@@ -121,8 +127,9 @@ export async function doctorCommand(): Promise<void> {
   }
 
   // 3 — editor wiring (all editor config formats mention the server by name).
-  // VS Code counts when either its user-level mcp.json or this repo's
-  // .vscode/mcp.json (cloud installs, written by init-project) has RoBrain.
+  // VS Code counts when its user-level mcp.json, this repo's root .mcp.json
+  // (cloud installs, written by init-project since 2.8.4) or a leftover
+  // .vscode/mcp.json (2.8.2–2.8.3) has RoBrain; 3a below grades which one.
   const editors = detectEditors()
   const mentionsSensing = (p: string): boolean => {
     try {
@@ -133,7 +140,8 @@ export async function doctorCommand(): Promise<void> {
   }
   const repoVSCodeConfig = join(cwd(), '.vscode', 'mcp.json')
   const wired = editors.filter(e =>
-    mentionsSensing(e.configPath) || (e.editor === 'copilot' && mentionsSensing(repoVSCodeConfig)))
+    mentionsSensing(e.configPath)
+    || (e.editor === 'copilot' && (rootMcpJsonHasRoBrain(cwd()) || mentionsSensing(repoVSCodeConfig))))
   if (wired.length > 0) {
     checks.push({
       level:  'pass',

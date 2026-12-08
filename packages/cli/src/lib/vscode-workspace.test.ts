@@ -14,6 +14,7 @@ import {
   removeRoBrainFromVSCodeUserConfigs,
   removeUnusedRoBrainEnvFile,
   roBrainWorkspaceEntry,
+  rootMcpJsonHasRoBrain,
   vscodeConfigHasRoBrain,
   vscodeUserMcpPaths,
   wireVSCodeWorkspace,
@@ -370,6 +371,27 @@ describe('VS Code user-level mcp.json cleanup', () => {
     ])
     assert.deepEqual(removeRoBrainFromVSCodeUserConfigs(join(user, 'mcp.json')).map(r => r.result), ['none', 'removed', 'none'])
     assert.equal(vscodeConfigHasRoBrain(join(user, 'profiles', 'a1', 'mcp.json')), false)
+  }))
+})
+
+describe('rootMcpJsonHasRoBrain (doctor editor wiring)', () => {
+  it('is true for a root .mcp.json written by init-project', () => withTmp(dir => {
+    writeRootMcpJson(dir, serversIn(dir))
+    assert.equal(rootMcpJsonHasRoBrain(dir), true)
+  }))
+
+  it('is false when the file is missing, has other servers only, or is not JSON', () => withTmp(dir => {
+    assert.equal(rootMcpJsonHasRoBrain(dir), false)
+    const p = join(dir, '.mcp.json')
+    writeFileSync(p, JSON.stringify({ mcpServers: { github: { command: 'x' } } }))
+    assert.equal(rootMcpJsonHasRoBrain(dir), false)
+    writeFileSync(p, '{ // comment\n }')
+    assert.equal(rootMcpJsonHasRoBrain(dir), false)
+  }))
+
+  it('ignores RoBrain under the VS Code-only "servers" key', () => withTmp(dir => {
+    writeFileSync(join(dir, '.mcp.json'), JSON.stringify({ servers: { 'robrain-sensing': {} } }))
+    assert.equal(rootMcpJsonHasRoBrain(dir), false)
   }))
 })
 
