@@ -175,7 +175,9 @@ runs `node --test` against the compiled `dist/**/*.test.js`, so the plain
 the release guard and the vendor scripts still see the full build and only the
 tarball gets the clean rebuild.
 
-Smoke:
+Smoke — run the `npx` lines from a folder **outside** this clone: inside it, npm
+resolves `robrain` to the `packages/cli` workspace and fails with `sh: robrain:
+command not found`, even though the published package is fine.
 
 ```bash
 npm view @robrain/shared version   # → X.Y.Z
