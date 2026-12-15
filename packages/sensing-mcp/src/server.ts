@@ -94,6 +94,14 @@ export function buildServer(): McpServer {
       // instruction blocks that still pass it are tolerated — zod strips
       // unknown keys.
     },
+    {
+      // openWorldHint is false on every tool here: the server talks only to
+      // the one Perception endpoint it was configured with, never beyond it.
+      readOnlyHint:    false,
+      destructiveHint: false,
+      idempotentHint:  false,
+      openWorldHint:   false,
+    },
     async ({ project_id, session_id }) => {
       const sessionId = resolveSessionId(session_id)
 
@@ -149,6 +157,12 @@ export function buildServer(): McpServer {
       claude_reply:     z.string().describe('The full Claude reply text'),
       files_touched:    z.array(z.string()).default([]).describe('Files read or modified during this turn'),
       injected_memory_ids: z.array(z.string()).default([]).describe('IDs of memories Control injected before this turn, for feedback scoring'),
+    },
+    {
+      readOnlyHint:    false,
+      destructiveHint: false,
+      idempotentHint:  false,
+      openWorldHint:   false,
     },
     async ({ session_id, sequence, user_message, claude_reply, files_touched, injected_memory_ids }) => {
       if (session_id.trim().length === 0) {
@@ -281,6 +295,13 @@ export function buildServer(): McpServer {
       session_id: z.string().describe('Session identifier from sensing_start_session'),
       summary:    z.string().optional().describe('Optional brief summary of what was accomplished this session'),
     },
+    {
+      readOnlyHint:    false,
+      destructiveHint: false,
+      // Repeating the call with the same id is a no-op ("Session not found").
+      idempotentHint:  true,
+      openWorldHint:   false,
+    },
     async ({ session_id, summary }) => {
       // Resume from the file mirror too, so a session that outlived a server
       // restart still flushes and gets removed from the mirror.
@@ -338,6 +359,12 @@ export function buildServer(): McpServer {
     'Get the current status of the Sensing buffer for a session. Useful for debugging.',
     {
       session_id: z.string().describe('Session identifier'),
+    },
+    {
+      readOnlyHint:    true,
+      destructiveHint: false,
+      idempotentHint:  true,
+      openWorldHint:   false,
     },
     async ({ session_id }) => {
       const session = sessionRegistry.get(session_id)
